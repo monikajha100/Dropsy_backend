@@ -1119,4 +1119,119 @@ router.use((err, req, res, next) => {
   next();
 });
 
+// ======================================================
+// DELETE PRODUCT API
+// DELETE /api/product/:id
+// ======================================================
+
+router.delete("/:id", async (req, res) => {
+  const connection = await pool.getConnection();
+
+  try {
+    const { id } = req.params;
+
+    // Validate product ID
+    if (!/^\d+$/.test(String(id))) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid product ID",
+      });
+    }
+
+    // Check whether product exists
+    const [products] = await connection.query(
+      `SELECT id, product_image, product_images
+       FROM products
+       WHERE id = ?
+       LIMIT 1`,
+      [id]
+    );
+
+    if (!products.length) {
+      return res.status(404).json({
+        success: false,
+        message: "Product not found",
+      });
+    }
+
+    const product = products[0];
+
+    // Delete product from database
+    const [result] = await connection.query(
+      "DELETE FROM products WHERE id = ?",
+      [id]
+    );
+
+    if (!result.affectedRows) {
+      return res.status(404).json({
+        success: false,
+        message: "Product not found",
+      });
+    }
+
+    // Delete product images after successful DB deletion
+    let images = [];
+
+    if (product.product_image) {
+      images.push(product.product_image);
+    }
+
+    if (product.product_images) {
+      try {
+        const parsed =
+          typeof product.product_images === "string"
+            ? JSON.parse(product.product_images)
+            : product.product_images;
+
+        if (Array.isArray(parsed)) {
+          images.push(...parsed);
+        } else if (typeof parsed === "string") {
+          images.push(parsed);
+        }
+      } catch {
+        // Ignore invalid image JSON
+      }
+    }
+
+    // Use existing image cleanup helper if available
+    if (typeof deleteOldImage === "function") {
+      [...new Set(images)].forEach((image) => {
+        try {
+          deleteOldImage(image);
+        } catch (error) {
+          console.error("Image cleanup error:", error);
+        }
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      message: "Product deleted successfully",
+      deleted_id: Number(id),
+    });
+
+  } catch (error) {
+    console.error("DELETE PRODUCT ERROR:", error);
+
+    if (
+      error.code === "ER_ROW_IS_REFERENCED_2" ||
+      error.code === "ER_ROW_IS_REFERENCED"
+    ) {
+      return res.status(409).json({
+        success: false,
+        message:
+          "This product is linked with other records and cannot be deleted.",
+      });
+    }
+
+    return res.status(500).json({
+      success: false,
+      message: "Product deletion failed",
+      error: error.message,
+    });
+
+  } finally {
+    connection.release();
+  }
+});
 module.exports = router;

@@ -191,4 +191,92 @@ router.post("/subcategory", async (req, res) => {
   }
 });
 
+// ========================================
+// DELETE CATEGORY (SOFT DELETE)
+// DELETE /api/categories/:id
+// ========================================
+router.delete("/:id", async (req, res) => {
+  try {
+    const categoryId = Number(req.params.id);
+
+    if (!Number.isInteger(categoryId) || categoryId < 1) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid category ID.",
+      });
+    }
+
+    const [result] = await pool.execute(
+      `UPDATE categories
+       SET category_status = 'inactive'
+       WHERE id = ? AND category_status = 'active'`,
+      [categoryId]
+    );
+
+    if (result.affectedRows === 0) {
+      return res.status(404).json({
+        success: false,
+        message: "Category not found or already deleted.",
+      });
+    }
+
+    return res.json({
+      success: true,
+      message: "Category deleted successfully.",
+    });
+  } catch (error) {
+    console.error("Delete category error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Category delete nahi hui.",
+      error: error.message,
+    });
+  }
+});
+
+// ========================================
+// DELETE SUBCATEGORY (SOFT DELETE)
+// DELETE /api/categories/subcategory/:id
+// ========================================
+router.delete("/subcategory/:id", async (req, res) => {
+  try {
+    const subcategoryId = Number(req.params.id);
+
+    if (!Number.isInteger(subcategoryId) || subcategoryId < 1) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid subcategory ID.",
+      });
+    }
+
+    const [result] = await pool.execute(
+      `UPDATE subcategories
+       SET subcategory_status = 'inactive'
+       WHERE id = ? AND subcategory_status = 'active'`,
+      [subcategoryId]
+    );
+
+    if (result.affectedRows === 0) {
+      return res.status(404).json({
+        success: false,
+        message: "Subcategory not found or already deleted.",
+      });
+    }
+
+    return res.json({
+      success: true,
+      message: "Subcategory deleted successfully.",
+    });
+  } catch (error) {
+    console.error("Delete subcategory error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Subcategory delete nahi hui.",
+      error: error.message,
+    });
+  }
+});
+
 module.exports = router;
