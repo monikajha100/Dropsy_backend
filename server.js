@@ -149,8 +149,21 @@ app.use("/api/payment", require("./src/routes/payment"));
 
 // ---------------- PRODUCT ----------------
 
-app.use("/api/product", require("./src/routes/product"));
+// ---------------- PRODUCT ----------------
 
+const productRouter = require("./src/routes/product");
+
+console.log(
+  "[PRODUCT ROUTES LOADED]",
+  productRouter.stack
+    .filter((layer) => layer.route)
+    .map((layer) => ({
+      path: layer.route.path,
+      methods: Object.keys(layer.route.methods),
+    }))
+);
+
+app.use("/api/product", productRouter);
 // ---------------- GST LEDGER ----------------
 
 app.use("/api/gst-ledger", require("./src/routes/gstLedger"));
