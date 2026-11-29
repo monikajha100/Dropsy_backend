@@ -1701,4 +1701,848 @@ router.patch(
     }
   })
 );
+
+
+// ======================================================
+// MASTER PRODUCT ASSIGNMENT & SELLER PRODUCT REQUESTS
+// ======================================================
+
+// ------------------------------------------------------
+// 1. GET MASTER PRODUCTS
+// GET /api/admin/master-products
+// ------------------------------------------------------
+
+router.get("/master-products", verifyAdmin, async (req, res) => {
+  try {
+    const search = String(req.query.search || "").trim();
+    const status = String(req.query.status || "").trim();
+
+    let sql = `
+      SELECT
+        id,
+        category_id,
+        subcategory_id,
+        product_name,
+        sku_code,
+        category_name,
+        subcategory_name,
+        brand_name,
+        product_description,
+        price,
+        wholesale_price,
+        mrp,
+        stock_quantity,
+        product_image,
+        product_images,
+        product_status,
+        created_at
+      FROM products
+      WHERE 1 = 1
+    `;
+
+    const params = [];
+
+    if (status) {
+      if (!["active", "inactive"].includes(status)) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid product status"
+        });
+      }
+
+      sql += " AND product_status = ?";
+      params.push(status);
+    }
+
+    if (search) {
+      const keyword = `%${search}%`;
+
+      sql += `
+        AND (
+          product_name LIKE ?
+          OR sku_code LIKE ?
+          OR category_name LIKE ?
+          OR subcategory_name LIKE ?
+          OR brand_name LIKE ?
+        )
+      `;
+
+      params.push(
+        keyword,
+        keyword,
+        keyword,
+        keyword,
+        keyword
+      );
+    }
+
+    sql += " ORDER BY id DESC";
+
+    const [products] = await pool.query(sql, params);
+
+    return res.json({
+      success: true,
+      count: products.length,
+      products
+    });
+
+  } catch (error) {
+    console.error("ADMIN MASTER PRODUCTS ERROR:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Could not fetch master products"
+    });
+  }
+});
+
+
+// ------------------------------------------------------
+// 2. GET ALL PRODUCT ASSIGNMENTS
+// GET /api/admin/product-assignments
+// ------------------------------------------------------
+
+router.get("/product-assignments", verifyAdmin, async (req, res) => {
+  try {
+    const { seller_id, search, status } = req.query;
+
+    let sql = `
+      SELECT
+        a.*,
+        s.fullName AS seller_name,
+        s.email AS seller_email,
+        s.mobile AS seller_mobile,
+        s.enrollmentNumber AS enrollment_number,
+        p.sku_code AS master_sku,
+        p.product_status AS master_product_status
+
+      FROM seller_product_assignments a
+
+      LEFT JOIN sellers s
+        ON s.id = a.seller_id
+
+      LEFT JOIN products p
+        ON p.id = a.product_id
+
+      WHERE 1 = 1
+    `;
+
+    const params = [];
+
+    if (seller_id) {
+      if (!/^[1-9]\d*$/.test(String(seller_id))) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid seller ID"
+        });
+      }
+
+      sql += " AND a.seller_id = ?";
+      params.push(Number(seller_id));
+    }
+
+    if (status) {
+      if (!["active", "inactive"].includes(status)) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid assignment status"
+        });
+      }
+
+      sql += " AND a.status = ?";
+      params.push(status);
+    }
+
+    if (search && String(search).trim()) {
+      const keyword = `%${String(search).trim()}%`;
+
+      sql += `
+        AND (
+          a.product_name LIKE ?
+          OR a.sku LIKE ?
+          OR s.fullName LIKE ?
+          OR s.email LIKE ?
+          OR s.enrollmentNumber LIKE ?
+        )
+      `;
+
+      params.push(
+        keyword,
+        keyword,
+        keyword,
+        keyword,
+        keyword
+      );
+    }
+
+    sql += " ORDER BY a.id DESC";
+
+    const [assignments] = await pool.query(sql, params);
+
+    return res.json({
+      success: true,
+      count: assignments.length,
+      assignments
+    });
+
+  } catch (error) {
+    console.error("ADMIN PRODUCT ASSIGNMENTS ERROR:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Could not fetch product assignments"
+    });
+  }
+});
+
+
+// ------------------------------------------------------
+// 3. MANUAL PRODUCT ASSIGNMENT
+// POST /api/admin/product-assignments
+//
+// Body:
+// {
+//   "seller_id": 11,
+//   "product_id": 1,
+//   "wholesale_price": 100,
+//   "selling_price": 150,
+//   "quantity": 20
+// }
+// ------------------------------------------------------
+
+router.post("/product-assignments", verifyAdmin, async (req, res) => {
+  const connection = await pool.getConnection();
+
+  try {
+    const sellerId = req.body?.seller_id;
+    const productId = req.body?.product_id;
+
+    const wholesalePrice = Number(req.body?.wholesale_price);
+    const sellingPrice = Number(req.body?.selling_price);
+    const quantity = Number(req.body?.quantity);
+
+    if (
+      !/^[1-9]\d*$/.test(String(sellerId || "")) ||
+      !/^[1-9]\d*$/.test(String(productId || ""))
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Valid seller ID and product ID are required"
+      });
+    }
+
+    if (
+      !Number.isFinite(wholesalePrice) ||
+      wholesalePrice < 0 ||
+      !Number.isFinite(sellingPrice) ||
+      sellingPrice <= 0 ||
+      wholesalePrice > sellingPrice
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Enter valid wholesale and selling prices"
+      });
+    }
+
+    if (!Number.isInteger(quantity) || quantity < 0) {
+      return res.status(400).json({
+        success: false,
+        message: "Enter valid product quantity"
+      });
+    }
+
+    await connection.beginTransaction();
+
+    const [sellers] = await connection.query(
+      `SELECT id
+       FROM sellers
+       WHERE id = ?
+       LIMIT 1
+       FOR UPDATE`,
+      [sellerId]
+    );
+
+    if (!sellers.length) {
+      await connection.rollback();
+
+      return res.status(404).json({
+        success: false,
+        message: "Seller not found"
+      });
+    }
+
+    const [products] = await connection.query(
+      `SELECT *
+       FROM products
+       WHERE id = ?
+       AND product_status = 'active'
+       LIMIT 1
+       FOR UPDATE`,
+      [productId]
+    );
+
+    if (!products.length) {
+      await connection.rollback();
+
+      return res.status(404).json({
+        success: false,
+        message: "Active master product not found"
+      });
+    }
+
+    const p = products[0];
+
+    await connection.query(
+      `INSERT INTO seller_product_assignments
+      (
+        seller_id,
+        product_id,
+        product_name,
+        sku,
+        category_name,
+        subcategory_name,
+        product_image,
+        wholesale_price,
+        selling_price,
+        quantity,
+        status,
+        assigned_by
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)
+
+      ON DUPLICATE KEY UPDATE
+        product_name = VALUES(product_name),
+        sku = VALUES(sku),
+        category_name = VALUES(category_name),
+        subcategory_name = VALUES(subcategory_name),
+        product_image = VALUES(product_image),
+        wholesale_price = VALUES(wholesale_price),
+        selling_price = VALUES(selling_price),
+        quantity = VALUES(quantity),
+        status = 'active',
+        assigned_by = VALUES(assigned_by),
+        updated_at = NOW()`,
+      [
+        sellerId,
+        productId,
+        p.product_name,
+        p.sku_code || null,
+        p.category_name || null,
+        p.subcategory_name || null,
+        p.product_image || null,
+        wholesalePrice,
+        sellingPrice,
+        quantity,
+        req.admin.id
+      ]
+    );
+
+    await connection.commit();
+
+    return res.status(201).json({
+      success: true,
+      message: "Product assigned to seller successfully",
+      seller_id: Number(sellerId),
+      product_id: Number(productId)
+    });
+
+  } catch (error) {
+    await connection.rollback();
+
+    console.error("ADMIN MANUAL PRODUCT ASSIGNMENT ERROR:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Could not assign product to seller"
+    });
+
+  } finally {
+    connection.release();
+  }
+});
+
+
+// ------------------------------------------------------
+// 4. GET SELLER PRODUCT REQUESTS
+// GET /api/admin/product-requests
+// ------------------------------------------------------
+
+router.get("/product-requests", verifyAdmin, async (req, res) => {
+  try {
+    const { status, seller_id, search } = req.query;
+
+    let sql = `
+      SELECT
+        r.*,
+
+        s.fullName AS seller_name,
+        s.email AS seller_email,
+        s.mobile AS seller_mobile,
+        s.enrollmentNumber AS enrollment_number,
+
+        p.product_name,
+        p.sku_code,
+        p.category_name,
+        p.subcategory_name,
+        p.brand_name,
+        p.product_image,
+        p.product_images,
+        p.price,
+        p.wholesale_price,
+        p.product_status AS master_product_status
+
+      FROM seller_product_requests r
+
+      LEFT JOIN sellers s
+        ON s.id = r.seller_id
+
+      LEFT JOIN products p
+        ON p.id = r.product_id
+
+      WHERE 1 = 1
+    `;
+
+    const params = [];
+
+    if (status) {
+      if (!["pending", "approved", "rejected"].includes(status)) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid request status"
+        });
+      }
+
+      sql += " AND r.status = ?";
+      params.push(status);
+    }
+
+    if (seller_id) {
+      if (!/^[1-9]\d*$/.test(String(seller_id))) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid seller ID"
+        });
+      }
+
+      sql += " AND r.seller_id = ?";
+      params.push(Number(seller_id));
+    }
+
+    if (search && String(search).trim()) {
+      const keyword = `%${String(search).trim()}%`;
+
+      sql += `
+        AND (
+          p.product_name LIKE ?
+          OR p.sku_code LIKE ?
+          OR s.fullName LIKE ?
+          OR s.email LIKE ?
+          OR s.enrollmentNumber LIKE ?
+        )
+      `;
+
+      params.push(
+        keyword,
+        keyword,
+        keyword,
+        keyword,
+        keyword
+      );
+    }
+
+    sql += " ORDER BY r.id DESC";
+
+    const [requests] = await pool.query(sql, params);
+
+    return res.json({
+      success: true,
+      count: requests.length,
+      requests
+    });
+
+  } catch (error) {
+    console.error("ADMIN PRODUCT REQUESTS ERROR:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Could not fetch seller product requests"
+    });
+  }
+});
+
+
+// ------------------------------------------------------
+// 5. APPROVE SELLER PRODUCT REQUEST
+// PATCH /api/admin/product-requests/:id/approve
+// ------------------------------------------------------
+
+router.patch(
+  "/product-requests/:id/approve",
+  verifyAdmin,
+  async (req, res) => {
+    const connection = await pool.getConnection();
+
+    try {
+      const requestId = req.params.id;
+
+      if (!/^[1-9]\d*$/.test(requestId)) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid request ID"
+        });
+      }
+
+      await connection.beginTransaction();
+
+      const [requests] = await connection.query(
+        `SELECT *
+         FROM seller_product_requests
+         WHERE id = ?
+         LIMIT 1
+         FOR UPDATE`,
+        [requestId]
+      );
+
+      if (!requests.length) {
+        await connection.rollback();
+
+        return res.status(404).json({
+          success: false,
+          message: "Product request not found"
+        });
+      }
+
+      const request = requests[0];
+
+      if (request.status !== "pending") {
+        await connection.rollback();
+
+        return res.status(400).json({
+          success: false,
+          message: "Only pending requests can be approved"
+        });
+      }
+
+      const [products] = await connection.query(
+        `SELECT *
+         FROM products
+         WHERE id = ?
+         AND product_status = 'active'
+         LIMIT 1
+         FOR UPDATE`,
+        [request.product_id]
+      );
+
+      if (!products.length) {
+        await connection.rollback();
+
+        return res.status(400).json({
+          success: false,
+          message: "Master product is inactive or unavailable"
+        });
+      }
+
+      const p = products[0];
+
+      const wholesalePrice =
+        Number(p.wholesale_price || 0);
+
+      const sellingPrice =
+        Number(p.price || 0);
+
+      if (
+        !Number.isFinite(wholesalePrice) ||
+        !Number.isFinite(sellingPrice) ||
+        wholesalePrice < 0 ||
+        sellingPrice <= 0 ||
+        wholesalePrice > sellingPrice
+      ) {
+        await connection.rollback();
+
+        return res.status(400).json({
+          success: false,
+          message: "Master product has invalid pricing. Update its prices before approval."
+        });
+      }
+
+      await connection.query(
+        `INSERT INTO seller_product_assignments
+        (
+          seller_id,
+          product_id,
+          product_name,
+          sku,
+          category_name,
+          subcategory_name,
+          product_image,
+          wholesale_price,
+          selling_price,
+          quantity,
+          status,
+          source_request_id,
+          assigned_by
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)
+
+        ON DUPLICATE KEY UPDATE
+          product_name = VALUES(product_name),
+          sku = VALUES(sku),
+          category_name = VALUES(category_name),
+          subcategory_name = VALUES(subcategory_name),
+          product_image = VALUES(product_image),
+          wholesale_price = VALUES(wholesale_price),
+          selling_price = VALUES(selling_price),
+          quantity = VALUES(quantity),
+          status = 'active',
+          source_request_id = VALUES(source_request_id),
+          assigned_by = VALUES(assigned_by),
+          updated_at = NOW()`,
+        [
+          request.seller_id,
+          request.product_id,
+          p.product_name,
+          p.sku_code || null,
+          p.category_name || null,
+          p.subcategory_name || null,
+          p.product_image || null,
+          wholesalePrice,
+          sellingPrice,
+          request.requested_quantity,
+          request.id,
+          req.admin.id
+        ]
+      );
+
+      await connection.query(
+        `UPDATE seller_product_requests
+         SET status = 'approved',
+             admin_remarks = ?,
+             reviewed_by = ?,
+             reviewed_at = NOW(),
+             updated_at = NOW()
+         WHERE id = ?`,
+        [
+          String(req.body?.admin_remarks || "").trim() || null,
+          req.admin.id,
+          request.id
+        ]
+      );
+
+      await connection.commit();
+
+      return res.json({
+        success: true,
+        message: "Seller product request approved and product assigned successfully",
+        request_id: Number(request.id),
+        seller_id: Number(request.seller_id),
+        product_id: Number(request.product_id)
+      });
+
+    } catch (error) {
+      await connection.rollback();
+
+      console.error("APPROVE SELLER PRODUCT REQUEST ERROR:", error);
+
+      return res.status(500).json({
+        success: false,
+        message: "Could not approve product request"
+      });
+
+    } finally {
+      connection.release();
+    }
+  }
+);
+
+
+// ------------------------------------------------------
+// 6. REJECT SELLER PRODUCT REQUEST
+// PATCH /api/admin/product-requests/:id/reject
+// ------------------------------------------------------
+
+router.patch(
+  "/product-requests/:id/reject",
+  verifyAdmin,
+  async (req, res) => {
+    const connection = await pool.getConnection();
+
+    try {
+      const requestId = req.params.id;
+
+      const reason = String(
+        req.body?.admin_remarks ||
+        req.body?.reason ||
+        ""
+      ).trim();
+
+      if (!/^[1-9]\d*$/.test(requestId)) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid request ID"
+        });
+      }
+
+      if (!reason) {
+        return res.status(400).json({
+          success: false,
+          message: "Rejection reason is required"
+        });
+      }
+
+      if (reason.length > 2000) {
+        return res.status(400).json({
+          success: false,
+          message: "Rejection reason cannot exceed 2000 characters"
+        });
+      }
+
+      await connection.beginTransaction();
+
+      const [requests] = await connection.query(
+        `SELECT id, status
+         FROM seller_product_requests
+         WHERE id = ?
+         LIMIT 1
+         FOR UPDATE`,
+        [requestId]
+      );
+
+      if (!requests.length) {
+        await connection.rollback();
+
+        return res.status(404).json({
+          success: false,
+          message: "Product request not found"
+        });
+      }
+
+      if (requests[0].status !== "pending") {
+        await connection.rollback();
+
+        return res.status(400).json({
+          success: false,
+          message: "Only pending requests can be rejected"
+        });
+      }
+
+      await connection.query(
+        `UPDATE seller_product_requests
+         SET status = 'rejected',
+             admin_remarks = ?,
+             reviewed_by = ?,
+             reviewed_at = NOW(),
+             updated_at = NOW()
+         WHERE id = ?`,
+        [
+          reason,
+          req.admin.id,
+          requestId
+        ]
+      );
+
+      await connection.commit();
+
+      return res.json({
+        success: true,
+        message: "Seller product request rejected successfully",
+        request_id: Number(requestId),
+        status: "rejected"
+      });
+
+    } catch (error) {
+      await connection.rollback();
+
+      console.error("REJECT SELLER PRODUCT REQUEST ERROR:", error);
+
+      return res.status(500).json({
+        success: false,
+        message: "Could not reject product request"
+      });
+
+    } finally {
+      connection.release();
+    }
+  }
+);
+
+/* ============================================
+   MASTER PRODUCTS - GET ALL PRODUCTS
+   GET /api/admin/master-products
+============================================ */
+
+router.get("/master-products", verifyAdmin, async (req, res) => {
+  try {
+    const {
+      search = "",
+      status = "active",
+    } = req.query;
+
+    let sql = `
+      SELECT
+        id,
+        category_id,
+        subcategory_id,
+        product_name,
+        sku_code,
+        category_name,
+        subcategory_name,
+        brand_name,
+        product_description,
+        price,
+        wholesale_price,
+        mrp,
+        stock_quantity,
+        product_image,
+        product_images,
+        primary_image_index,
+        product_status,
+        created_at,
+        updated_at
+      FROM products
+      WHERE 1 = 1
+    `;
+
+    const params = [];
+
+    if (status !== "all") {
+      sql += ` AND product_status = ?`;
+      params.push(status);
+    }
+
+    if (search.trim()) {
+      sql += `
+        AND (
+          product_name LIKE ?
+          OR sku_code LIKE ?
+          OR category_name LIKE ?
+          OR subcategory_name LIKE ?
+          OR brand_name LIKE ?
+        )
+      `;
+
+      const term = `%${search.trim()}%`;
+
+      params.push(term, term, term, term, term);
+    }
+
+    sql += ` ORDER BY id DESC`;
+
+    const [products] = await pool.query(sql, params);
+
+    return res.json({
+      success: true,
+      count: products.length,
+      products,
+    });
+  } catch (error) {
+    console.error("MASTER PRODUCTS ERROR:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Master products fetch failed.",
+      error: error.message,
+    });
+  }
+});
+
 module.exports = router;

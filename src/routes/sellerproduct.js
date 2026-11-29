@@ -861,4 +861,341 @@ router.get("/:id/invoice", authenticateSeller, async (req, res) => {
   }
 });
 
+// ======================================================
+// MASTER CATALOG + PRODUCT REQUEST + ASSIGNED PRODUCTS
+// ======================================================
+
+// 1. GET MASTER PRODUCT CATALOG
+// GET /api/seller-products/catalog
+
+router.get("/catalog", authenticateSeller, async (req, res) => {
+  try {
+    const search = String(req.query.search || "").trim();
+    const category = String(req.query.category || "").trim();
+
+    let sql = `
+      SELECT
+        p.id,
+        p.product_name,
+        p.sku_code,
+        p.category_id,
+        p.category_name,
+        p.subcategory_id,
+        p.subcategory_name,
+        p.brand_name,
+        p.product_description,
+        p.price,
+        p.wholesale_price,
+        p.stock_quantity,
+        p.product_image,
+        p.product_images,
+        p.colors,
+        p.sizes,
+        p.sections,
+        p.product_status,
+        p.created_at,
+
+        CASE
+          WHEN EXISTS (
+            SELECT 1
+            FROM seller_product_assignments a
+            WHERE a.seller_id = ?
+              AND a.product_id = p.id
+              AND a.status = 'active'
+          ) THEN 'assigned'
+
+          WHEN EXISTS (
+            SELECT 1
+            FROM seller_product_requests r
+            WHERE r.seller_id = ?
+              AND r.product_id = p.id
+              AND r.status = 'pending'
+          ) THEN 'requested'
+
+          WHEN EXISTS (
+            SELECT 1
+            FROM seller_product_requests r
+            WHERE r.seller_id = ?
+              AND r.product_id = p.id
+              AND r.status = 'approved'
+          ) THEN 'approved'
+
+          ELSE 'available'
+        END AS seller_product_status
+
+      FROM products p
+      WHERE p.product_status = 'active'
+    `;
+
+    const params = [
+      req.sellerId,
+      req.sellerId,
+      req.sellerId
+    ];
+
+    if (search) {
+      sql += `
+        AND (
+          p.product_name LIKE ?
+          OR p.sku_code LIKE ?
+          OR p.category_name LIKE ?
+          OR p.subcategory_name LIKE ?
+          OR p.brand_name LIKE ?
+        )
+      `;
+
+      const keyword = `%${search}%`;
+
+      params.push(
+        keyword,
+        keyword,
+        keyword,
+        keyword,
+        keyword
+      );
+    }
+
+    if (category) {
+      sql += ` AND p.category_name = ? `;
+      params.push(category);
+    }
+
+    sql += ` ORDER BY p.id DESC `;
+
+    const [products] = await pool.query(sql, params);
+
+    return res.json({
+      success: true,
+      count: products.length,
+      products
+    });
+
+  } catch (error) {
+    console.error("Seller master catalog error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Could not fetch master product catalog"
+    });
+  }
+});
+
+
+// 2. REQUEST MASTER PRODUCT
+// POST /api/seller-products/requests
+
+router.post("/requests", authenticateSeller, async (req, res) => {
+  try {
+    const productId = req.body.product_id;
+    const quantity = Number(req.body.requested_quantity || 1);
+    const message = String(req.body.seller_message || "").trim();
+
+    if (!validId(productId)) {
+      return res.status(400).json({
+        success: false,
+        message: "Valid product ID is required"
+      });
+    }
+
+    if (!Number.isInteger(quantity) || quantity <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: "Enter a valid requested quantity"
+      });
+    }
+
+    if (message.length > 2000) {
+      return res.status(400).json({
+        success: false,
+        message: "Message cannot exceed 2000 characters"
+      });
+    }
+
+    const [products] = await pool.query(
+      `SELECT id, product_name, product_status
+       FROM products
+       WHERE id = ?
+       LIMIT 1`,
+      [productId]
+    );
+
+    if (!products.length || products[0].product_status !== "active") {
+      return res.status(404).json({
+        success: false,
+        message: "Product is not available in master catalog"
+      });
+    }
+
+    const [assigned] = await pool.query(
+      `SELECT id
+       FROM seller_product_assignments
+       WHERE seller_id = ?
+         AND product_id = ?
+         AND status = 'active'
+       LIMIT 1`,
+      [req.sellerId, productId]
+    );
+
+    if (assigned.length) {
+      return res.status(409).json({
+        success: false,
+        message: "This product is already assigned to your account"
+      });
+    }
+
+    const [pending] = await pool.query(
+      `SELECT id
+       FROM seller_product_requests
+       WHERE seller_id = ?
+         AND product_id = ?
+         AND status = 'pending'
+       LIMIT 1`,
+      [req.sellerId, productId]
+    );
+
+    if (pending.length) {
+      return res.status(409).json({
+        success: false,
+        message: "You already have a pending request for this product"
+      });
+    }
+
+    const [result] = await pool.query(
+      `INSERT INTO seller_product_requests
+       (
+         seller_id,
+         product_id,
+         requested_quantity,
+         seller_message,
+         status
+       )
+       VALUES (?, ?, ?, ?, 'pending')`,
+      [
+        req.sellerId,
+        productId,
+        quantity,
+        message || null
+      ]
+    );
+
+    return res.status(201).json({
+      success: true,
+      message: "Product request submitted successfully",
+      request_id: result.insertId
+    });
+
+  } catch (error) {
+    console.error("Seller product request error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Could not submit product request"
+    });
+  }
+});
+
+
+// 3. GET SELLER'S PRODUCT REQUESTS
+// GET /api/seller-products/requests
+
+router.get("/requests", authenticateSeller, async (req, res) => {
+  try {
+    const [requests] = await pool.query(
+      `SELECT
+         r.id AS request_id,
+         r.product_id,
+         r.requested_quantity,
+         r.seller_message,
+         r.status AS request_status,
+         r.admin_remarks,
+         r.reviewed_at,
+         r.created_at,
+
+         p.product_name,
+         p.sku_code,
+         p.category_name,
+         p.subcategory_name,
+         p.product_image,
+         p.price,
+         p.wholesale_price
+
+       FROM seller_product_requests r
+       LEFT JOIN products p ON p.id = r.product_id
+       WHERE r.seller_id = ?
+       ORDER BY r.id DESC`,
+      [req.sellerId]
+    );
+
+    return res.json({
+      success: true,
+      count: requests.length,
+      requests
+    });
+
+  } catch (error) {
+    console.error("Get seller requests error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Could not fetch product requests"
+    });
+  }
+});
+
+
+// 4. GET ADMIN-ASSIGNED PRODUCTS
+// GET /api/seller-products/assigned
+
+router.get("/assigned", authenticateSeller, async (req, res) => {
+  try {
+    const [products] = await pool.query(
+      `SELECT
+         a.id AS assignment_id,
+         a.seller_id,
+         a.product_id,
+         a.product_name,
+         a.sku,
+         a.category_name,
+         a.subcategory_name,
+         a.product_image,
+         a.wholesale_price,
+         a.selling_price,
+         a.quantity,
+         a.status,
+         a.source_request_id,
+         a.created_at,
+         a.updated_at,
+
+         p.product_description,
+         p.product_images,
+         p.colors,
+         p.sizes,
+         p.sections,
+         p.brand_name,
+         p.stock_quantity AS master_stock
+
+       FROM seller_product_assignments a
+       LEFT JOIN products p ON p.id = a.product_id
+       WHERE a.seller_id = ?
+         AND a.status = 'active'
+       ORDER BY a.id DESC`,
+      [req.sellerId]
+    );
+
+    return res.json({
+      success: true,
+      count: products.length,
+      products
+    });
+
+  } catch (error) {
+    console.error("Get assigned products error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Could not fetch assigned products"
+    });
+  }
+});
+
 module.exports = router;

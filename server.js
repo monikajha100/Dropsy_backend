@@ -30,9 +30,7 @@ const corsOptions = {
     console.error("[CORS BLOCKED]", origin);
     return callback(new Error("Not allowed by CORS"));
   },
-
   methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-
   allowedHeaders: [
     "Content-Type",
     "Authorization",
@@ -40,7 +38,6 @@ const corsOptions = {
     "X-Requested-With",
     "Origin",
   ],
-
   credentials: true,
   optionsSuccessStatus: 204,
 };
@@ -71,22 +68,26 @@ app.use((req, res, next) => {
 app.use("/uploads", express.static(path.join(__dirname, "uploads")));
 
 // ======================================================
-// ROUTES
+// BANNER
 // ======================================================
-
-// ---------------- BANNER ----------------
 
 app.use("/api/banners", require("./src/routes/banner"));
 
-// ---------------- CALL SUPPORT ----------------
+// ======================================================
+// CALL SUPPORT
+// ======================================================
 
 app.use("/api/call-support", require("./src/routes/callersupport"));
 
-// ---------------- BLOG ----------------
+// ======================================================
+// BLOG
+// ======================================================
 
 app.use("/api", require("./src/routes/blog"));
 
-// ---------------- USERS ----------------
+// ======================================================
+// USERS
+// ======================================================
 
 const usersRouter = require("./src/routes/users");
 
@@ -102,54 +103,115 @@ console.log(
     }))
 );
 
-// ---------------- ADMIN ----------------
+// ======================================================
+// ADMIN
+// ======================================================
 
 const adminRouter = require("./src/routes/admin");
 
-console.log(
-  "[ADMIN CALL SUPPORT ROUTES]",
-  adminRouter.stack
-    .filter(
-      (layer) =>
-        layer.route &&
-        String(layer.route.path).includes("call-support")
-    )
-    .map((layer) => ({
-      path: layer.route.path,
-      methods: Object.keys(layer.route.methods),
-    }))
+const adminRoutes = adminRouter.stack
+  .filter((layer) => layer.route)
+  .map((layer) => ({
+    path: layer.route.path,
+    methods: Object.keys(layer.route.methods),
+  }));
+
+console.log("[ADMIN ROUTES LOADED]", adminRoutes);
+
+// Check master products GET route
+const masterProductRoute = adminRoutes.filter(
+  (route) =>
+    route.path === "/master-products" &&
+    route.methods.includes("get")
 );
 
+console.log(
+  "[MASTER PRODUCTS GET ROUTE]",
+  masterProductRoute.length > 0 ? "FOUND" : "NOT FOUND"
+);
+
+// Check product assignments GET route
+const assignmentGetRoute = adminRoutes.filter(
+  (route) =>
+    route.path === "/product-assignments" &&
+    route.methods.includes("get")
+);
+
+console.log(
+  "[PRODUCT ASSIGNMENT GET ROUTE]",
+  assignmentGetRoute.length > 0 ? "FOUND" : "NOT FOUND"
+);
+
+// Check product assignments POST route
+const assignmentPostRoute = adminRoutes.filter(
+  (route) =>
+    route.path === "/product-assignments" &&
+    route.methods.includes("post")
+);
+
+console.log(
+  "[PRODUCT ASSIGNMENT POST ROUTE]",
+  assignmentPostRoute.length > 0 ? "FOUND" : "NOT FOUND"
+);
+
+// Check seller product requests
+const productRequestRoute = adminRoutes.filter(
+  (route) => String(route.path).includes("product-requests")
+);
+
+console.log("[SELLER PRODUCT REQUEST ROUTES]", productRequestRoute);
+
+// Check call support routes
+console.log(
+  "[ADMIN CALL SUPPORT ROUTES]",
+  adminRoutes.filter((route) =>
+    String(route.path).includes("call-support")
+  )
+);
+
+// Mount admin router
 app.use("/admin", adminRouter);
 app.use("/api/admin", adminRouter);
 
-// ---------------- SELLER ----------------
+// ======================================================
+// SELLER
+// ======================================================
 
 app.use("/api/sellers", require("./src/routes/sellors"));
 
-// ---------------- KYC ----------------
+// ======================================================
+// KYC
+// ======================================================
 
 app.use("/api/kyc", require("./src/routes/kyc"));
 
-// ---------------- DASHBOARD ----------------
+// ======================================================
+// DASHBOARD
+// ======================================================
 
 app.use("/api/dashboard", require("./src/routes/dashboard"));
 
-// ---------------- ORDERS ----------------
+// ======================================================
+// ORDERS
+// ======================================================
 
 app.use("/api/order", require("./src/routes/order"));
 
-// ---------------- WALLET ----------------
+// ======================================================
+// WALLET
+// ======================================================
 
 app.use("/api/wallet", require("./src/routes/wallet"));
 
-// ---------------- PAYMENT ----------------
+// ======================================================
+// PAYMENT
+// ======================================================
 
 app.use("/api/payment", require("./src/routes/payment"));
 
-// ---------------- PRODUCT ----------------
-
-// ---------------- PRODUCT ----------------
+// ======================================================
+// PRODUCT
+// ======================================================
 
 const productRouter = require("./src/routes/product");
 
@@ -164,33 +226,46 @@ console.log(
 );
 
 app.use("/api/product", productRouter);
-// ---------------- GST LEDGER ----------------
+
+// ======================================================
+// GST LEDGER
+// ======================================================
 
 app.use("/api/gst-ledger", require("./src/routes/gstLedger"));
 
-// ---------------- CATEGORIES ----------------
+// ======================================================
+// CATEGORIES
+// ======================================================
 
 app.use("/api/categories", require("./src/routes/categories"));
 
-// ---------------- SUPPORT TICKETS ----------------
+// ======================================================
+// SUPPORT TICKETS
+// ======================================================
 
 app.use("/api/tickets", require("./src/routes/tickets"));
 
-// ---------------- SELLER WAREHOUSES ----------------
+// ======================================================
+// SELLER WAREHOUSES
+// ======================================================
 
 app.use(
   "/api/seller-warehouses",
   require("./src/routes/sellerWarehouses")
 );
 
-// ---------------- SELLER PRODUCTS ----------------
+// ======================================================
+// SELLER PRODUCTS
+// ======================================================
 
 app.use(
   "/api/seller-products",
   require("./src/routes/sellerproduct")
 );
 
-// ---------------- VENDORS ----------------
+// ======================================================
+// VENDORS
+// ======================================================
 
 app.use("/api/vendors", require("./src/routes/vendors"));
 
@@ -250,8 +325,9 @@ app.listen(PORT, "0.0.0.0", () => {
   console.log("--------------------------------------");
   console.log("DROPSHY BACKEND STARTED SUCCESSFULLY");
   console.log(`PORT: ${PORT}`);
-  console.log("USERS API: /api/users");
   console.log("ADMIN API: /admin and /api/admin");
+  console.log("MASTER PRODUCTS API: /api/admin/master-products");
+  console.log("PRODUCT ASSIGNMENT API: /api/admin/product-assignments");
   console.log("SELLER API: /api/sellers");
   console.log("KYC API: /api/kyc");
   console.log("WALLET API: /api/wallet");
