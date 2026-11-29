@@ -237,8 +237,19 @@ app.use("/api/gst-ledger", require("./src/routes/gstLedger"));
 // CATEGORIES
 // ======================================================
 
-app.use("/api/categories", require("./src/routes/categories"));
+// ======================================================
+// CATEGORIES
+// ======================================================
 
+const categoriesRouter = require("./src/routes/categories");
+
+// Plural API
+app.use("/api/categories", categoriesRouter);
+
+// Singular API - frontend compatibility
+app.use("/api/category", categoriesRouter);
+
+console.log("[CATEGORIES API] /api/categories and /api/category loaded");
 // ======================================================
 // SUPPORT TICKETS
 // ======================================================
