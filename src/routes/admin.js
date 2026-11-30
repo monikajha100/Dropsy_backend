@@ -1,4 +1,3 @@
-
 const express = require("express");
 const router = express.Router();
 
@@ -8,12 +7,13 @@ const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
 const multer = require("multer");
+const bcrypt = require("bcryptjs");
 
 const JWT_SECRET =
   process.env.JWT_SECRET || "DROPSHY_ADMIN_SECRET_2026";
 
 // ======================================================
-// ADMIN AUTH MIDDLEWARE
+// ADMIN TOKEN MIDDLEWARE
 // ======================================================
 
 function verifyAdmin(req, res, next) {
@@ -27,7 +27,8 @@ function verifyAdmin(req, res, next) {
       });
     }
 
-    const decoded = jwt.verify(authHeader.slice(7), JWT_SECRET);
+    const token = authHeader.slice(7);
+    const decoded = jwt.verify(token, JWT_SECRET);
 
     if (String(decoded.role || "").toLowerCase() !== "admin") {
       return res.status(403).json({
@@ -40,14 +41,13 @@ function verifyAdmin(req, res, next) {
     next();
   } catch (error) {
     console.error("ADMIN AUTH ERROR:", error.message);
+
     return res.status(401).json({
       success: false,
       message: "Invalid or expired admin token",
     });
   }
 }
-
-const validId = (value) => /^[1-9]\d*$/.test(String(value || ""));
 
 // ======================================================
 // ADMIN LOGIN
@@ -80,8 +80,7 @@ router.post("/chk_admin_login", async (req, res) => {
       [id, id]
     );
 
-    // Existing plain-text password comparison retained.
-    if (!result.length || String(result[0].password) !== password) {
+    if (!result.length) {
       return res.status(401).json({
         data: [],
         message: "Invalid Admin ID / Password",
@@ -90,6 +89,15 @@ router.post("/chk_admin_login", async (req, res) => {
     }
 
     const admin = result[0];
+
+    // Existing plain-text password comparison retained.
+    if (String(admin.password) !== password) {
+      return res.status(401).json({
+        data: [],
+        message: "Invalid Admin ID / Password",
+        status: false,
+      });
+    }
 
     const data = {
       id: admin.id,
@@ -109,7 +117,7 @@ router.post("/chk_admin_login", async (req, res) => {
       { expiresIn: "1d" }
     );
 
-    return res.json({
+    return res.status(200).json({
       data,
       token,
       message: "Login Successful",
@@ -129,18 +137,15 @@ router.post("/chk_admin_login", async (req, res) => {
 // ======================================================
 // ADMIN PRODUCTS
 // GET /admin/products
-// Actual master catalog: products
 // ======================================================
 
 router.get("/products", async (req, res) => {
   try {
     const [products] = await pool.query(
-      `SELECT * FROM products
-       WHERE product_status = 'active'
-       ORDER BY id DESC`
+      "SELECT * FROM admin_products ORDER BY id DESC"
     );
 
-    return res.json({
+    return res.status(200).json({
       success: true,
       count: products.length,
       products,
@@ -151,23 +156,24 @@ router.get("/products", async (req, res) => {
     return res.status(500).json({
       success: false,
       message: "Products fetch nahi ho paaye.",
-      error: error.message,
     });
   }
 });
 
 // ======================================================
-// ADMIN: ALL ORDERS
+// ADMIN: FETCH ALL ORDERS
 // GET /admin/orders
 // ======================================================
 
 router.get("/orders", async (req, res) => {
   try {
-    const [orders] = await pool.query(
-      "SELECT * FROM orders ORDER BY id DESC"
-    );
+    const [orders] = await pool.query(`
+      SELECT *
+      FROM orders
+      ORDER BY id DESC
+    `);
 
-    return res.json({
+    return res.status(200).json({
       success: true,
       count: orders.length,
       orders,
@@ -184,8 +190,11 @@ router.get("/orders", async (req, res) => {
 });
 
 // ======================================================
-// ADMIN: GST LEDGER
+// ADMIN: FETCH ALL SELLERS GST LEDGER
 // GET /admin/gst-ledger
+//
+// Optional query parameters:
+// seller_id, month, type, search
 // ======================================================
 
 router.get("/gst-ledger", verifyAdmin, async (req, res) => {
@@ -193,19 +202,22 @@ router.get("/gst-ledger", verifyAdmin, async (req, res) => {
     const { seller_id, month, type, search } = req.query;
 
     let sql = `
-      SELECT g.*,
+      SELECT
+        g.*,
         s.fullName AS seller_name,
         s.email AS seller_email,
         s.enrollmentNumber AS enrollment_number
       FROM gst_ledger g
-      LEFT JOIN sellers s ON s.id = g.seller_id
+      LEFT JOIN sellers s
+        ON s.id = g.seller_id
       WHERE 1 = 1
     `;
 
     const params = [];
 
+    // Filter by seller
     if (seller_id) {
-      if (!validId(seller_id)) {
+      if (!/^\d+$/.test(String(seller_id))) {
         return res.status(400).json({
           success: false,
           message: "Invalid seller ID",
@@ -216,6 +228,7 @@ router.get("/gst-ledger", verifyAdmin, async (req, res) => {
       params.push(Number(seller_id));
     }
 
+    // Filter by month: YYYY-MM
     if (month) {
       if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(String(month))) {
         return res.status(400).json({
@@ -224,10 +237,14 @@ router.get("/gst-ledger", verifyAdmin, async (req, res) => {
         });
       }
 
-      sql += " AND DATE_FORMAT(g.transaction_date, '%Y-%m') = ?";
+      sql += `
+        AND DATE_FORMAT(g.transaction_date, '%Y-%m') = ?
+      `;
+
       params.push(month);
     }
 
+    // Filter by transaction type
     if (type) {
       if (!["Sales", "Purchase"].includes(String(type))) {
         return res.status(400).json({
@@ -240,18 +257,21 @@ router.get("/gst-ledger", verifyAdmin, async (req, res) => {
       params.push(type);
     }
 
+    // Search invoice, party, GSTIN, notes and seller
     if (search && String(search).trim()) {
       const value = `%${String(search).trim()}%`;
 
-      sql += ` AND (
-        g.invoice_number LIKE ?
-        OR g.party_name LIKE ?
-        OR g.gstin LIKE ?
-        OR g.notes LIKE ?
-        OR s.fullName LIKE ?
-        OR s.email LIKE ?
-        OR s.enrollmentNumber LIKE ?
-      )`;
+      sql += `
+        AND (
+          g.invoice_number LIKE ?
+          OR g.party_name LIKE ?
+          OR g.gstin LIKE ?
+          OR g.notes LIKE ?
+          OR s.fullName LIKE ?
+          OR s.email LIKE ?
+          OR s.enrollmentNumber LIKE ?
+        )
+      `;
 
       params.push(
         value,
@@ -264,19 +284,24 @@ router.get("/gst-ledger", verifyAdmin, async (req, res) => {
       );
     }
 
-    sql += " ORDER BY g.transaction_date DESC, g.id DESC";
+    sql += `
+      ORDER BY g.transaction_date DESC, g.id DESC
+    `;
 
     const [rows] = await pool.query(sql, params);
 
+    // Summary of fetched records
     const summary = rows.reduce(
       (acc, row) => {
         const amount = Number(row.total_amount || 0);
         const taxable = Number(row.taxable_amount || 0);
-
-        const gst =
-          Number(row.cgst || 0) +
-          Number(row.sgst || 0) +
-          Number(row.igst || 0);
+        const gst = Number(
+          row.cgst || 0
+        ) + Number(
+          row.sgst || 0
+        ) + Number(
+          row.igst || 0
+        );
 
         acc.total_transactions += 1;
         acc.total_taxable_amount += taxable;
@@ -309,7 +334,7 @@ router.get("/gst-ledger", verifyAdmin, async (req, res) => {
       }
     });
 
-    return res.json({
+    return res.status(200).json({
       success: true,
       message: "GST Ledger fetched successfully",
       count: rows.length,
@@ -328,7 +353,7 @@ router.get("/gst-ledger", verifyAdmin, async (req, res) => {
 });
 
 // ======================================================
-// ADMIN: ALL SELLERS
+// ADMIN: FETCH ALL SELLERS FOR GST DROPDOWN
 // GET /admin/sellers
 // ======================================================
 
@@ -339,26 +364,26 @@ router.get("/sellers", verifyAdmin, async (req, res) => {
         id,
         fullName,
         email,
-        mobile,
         enrollmentNumber
       FROM sellers
       ORDER BY id DESC
     `);
 
-    return res.json({
+    return res.status(200).json({
       success: true,
       message: "Sellers fetched successfully",
       count: sellers.length,
       sellers,
-      data: sellers,
+      data: sellers
     });
+
   } catch (error) {
-    console.error("ADMIN SELLERS FETCH ERROR:", error);
+    console.error("ADMIN GST SELLERS FETCH ERROR:", error);
 
     return res.status(500).json({
       success: false,
       message: "Seller list fetch nahi ho saki.",
-      error: error.message,
+      error: error.message
     });
   }
 });
@@ -366,6 +391,22 @@ router.get("/sellers", verifyAdmin, async (req, res) => {
 // ======================================================
 // ADMIN: SELLER PACKAGES
 // GET /admin/seller-packages
+//
+// Shows which seller purchased which package, when it was
+// purchased and when it expires.
+//
+// Optional query parameters:
+//   status    = active | expiring | expired
+//   seller_id = numeric seller ID
+//   search    = seller name / email / mobile / enrollment / package
+//
+// ASSUMED TABLES (rename to match your database):
+//   seller_packages (id, seller_id, package_id, amount_paid,
+//                    purchase_date, expiry_date)
+//   packages        (id, package_name, duration_days)
+//
+// If expiry_date is empty, it is calculated as
+// purchase_date + duration_days.
 // ======================================================
 
 const PACKAGE_EXPIRING_SOON_DAYS = 7;
@@ -375,7 +416,8 @@ router.get("/seller-packages", verifyAdmin, async (req, res) => {
     const { status, seller_id, search } = req.query;
 
     let sql = `
-      SELECT * FROM (
+      SELECT *
+      FROM (
         SELECT
           sp.id,
           sp.seller_id,
@@ -402,7 +444,7 @@ router.get("/seller-packages", verifyAdmin, async (req, res) => {
     const params = [];
 
     if (seller_id) {
-      if (!validId(seller_id)) {
+      if (!/^\d+$/.test(String(seller_id))) {
         return res.status(400).json({
           success: false,
           message: "Invalid seller ID",
@@ -428,10 +470,11 @@ router.get("/seller-packages", verifyAdmin, async (req, res) => {
           AND t.expiry_date >= NOW()
           AND t.expiry_date <= DATE_ADD(NOW(), INTERVAL ? DAY)
         `;
-
         params.push(PACKAGE_EXPIRING_SOON_DAYS);
       } else {
-        sql += " AND t.expiry_date > DATE_ADD(NOW(), INTERVAL ? DAY)";
+        sql += `
+          AND t.expiry_date > DATE_ADD(NOW(), INTERVAL ? DAY)
+        `;
         params.push(PACKAGE_EXPIRING_SOON_DAYS);
       }
     }
@@ -439,13 +482,15 @@ router.get("/seller-packages", verifyAdmin, async (req, res) => {
     if (search && String(search).trim()) {
       const value = `%${String(search).trim()}%`;
 
-      sql += ` AND (
-        t.seller_name LIKE ?
-        OR t.seller_email LIKE ?
-        OR t.seller_phone LIKE ?
-        OR t.enrollment_number LIKE ?
-        OR t.package_name LIKE ?
-      )`;
+      sql += `
+        AND (
+          t.seller_name LIKE ?
+          OR t.seller_email LIKE ?
+          OR t.seller_phone LIKE ?
+          OR t.enrollment_number LIKE ?
+          OR t.package_name LIKE ?
+        )
+      `;
 
       params.push(value, value, value, value, value);
     }
@@ -455,8 +500,7 @@ router.get("/seller-packages", verifyAdmin, async (req, res) => {
     const [rows] = await pool.query(sql, params);
 
     const now = Date.now();
-    const soonLimit =
-      now + PACKAGE_EXPIRING_SOON_DAYS * 86400000;
+    const soonLimit = now + PACKAGE_EXPIRING_SOON_DAYS * 86400000;
 
     const summary = rows.reduce(
       (acc, row) => {
@@ -468,25 +512,16 @@ router.get("/seller-packages", verifyAdmin, async (req, res) => {
 
         if (expiry === null) return acc;
 
-        if (expiry < now) {
-          acc.expired += 1;
-        } else if (expiry <= soonLimit) {
-          acc.expiring += 1;
-        } else {
-          acc.active += 1;
-        }
+        if (expiry < now) acc.expired += 1;
+        else if (expiry <= soonLimit) acc.expiring += 1;
+        else acc.active += 1;
 
         return acc;
       },
-      {
-        total: 0,
-        active: 0,
-        expiring: 0,
-        expired: 0,
-      }
+      { total: 0, active: 0, expiring: 0, expired: 0 }
     );
 
-    return res.json({
+    return res.status(200).json({
       success: true,
       message: "Seller packages fetched successfully",
       count: rows.length,
@@ -509,11 +544,13 @@ router.get("/seller-packages", verifyAdmin, async (req, res) => {
 // ======================================================
 
 // GET /admin/seller-products/pending
+// Admin: Fetch pending seller products
 
 router.get("/seller-products/pending", verifyAdmin, async (req, res) => {
   try {
     const [products] = await pool.query(`
-      SELECT p.*,
+      SELECT
+        p.*,
         s.fullName AS seller_name,
         s.email AS seller_email,
         s.mobile AS seller_mobile,
@@ -528,26 +565,30 @@ router.get("/seller-products/pending", verifyAdmin, async (req, res) => {
       success: true,
       message: "Pending products fetched successfully",
       count: products.length,
-      products,
+      products
     });
+
   } catch (error) {
     console.error("PENDING PRODUCTS ERROR:", error);
 
     return res.status(500).json({
       success: false,
-      message: "Could not fetch pending products",
+      message: "Could not fetch pending products"
     });
   }
 });
 
+
 // GET /admin/seller-products
+// Admin: Fetch all seller products with filters
 
 router.get("/seller-products", verifyAdmin, async (req, res) => {
   try {
     const { status, search } = req.query;
 
     let sql = `
-      SELECT p.*,
+      SELECT
+        p.*,
         s.fullName AS seller_name,
         s.email AS seller_email,
         s.mobile AS seller_mobile,
@@ -560,18 +601,18 @@ router.get("/seller-products", verifyAdmin, async (req, res) => {
     const params = [];
 
     if (status) {
-      const allowed = [
+      const allowedStatuses = [
         "pending",
         "active",
         "inactive",
         "rejected",
-        "out_of_stock",
+        "out_of_stock"
       ];
 
-      if (!allowed.includes(status)) {
+      if (!allowedStatuses.includes(status)) {
         return res.status(400).json({
           success: false,
-          message: "Invalid product status",
+          message: "Invalid product status"
         });
       }
 
@@ -582,12 +623,14 @@ router.get("/seller-products", verifyAdmin, async (req, res) => {
     if (search && String(search).trim()) {
       const value = `%${String(search).trim()}%`;
 
-      sql += ` AND (
-        p.product_name LIKE ?
-        OR p.sku LIKE ?
-        OR s.fullName LIKE ?
-        OR s.email LIKE ?
-      )`;
+      sql += `
+        AND (
+          p.product_name LIKE ?
+          OR p.sku LIKE ?
+          OR s.fullName LIKE ?
+          OR s.email LIKE ?
+        )
+      `;
 
       params.push(value, value, value, value);
     }
@@ -599,19 +642,22 @@ router.get("/seller-products", verifyAdmin, async (req, res) => {
     return res.json({
       success: true,
       count: products.length,
-      products,
+      products
     });
+
   } catch (error) {
     console.error("ALL SELLER PRODUCTS ERROR:", error);
 
     return res.status(500).json({
       success: false,
-      message: "Could not fetch seller products",
+      message: "Could not fetch seller products"
     });
   }
 });
 
+
 // PATCH /admin/seller-products/:id/approve
+// Admin: Approve seller product
 
 router.patch(
   "/seller-products/:id/approve",
@@ -619,11 +665,12 @@ router.patch(
   async (req, res) => {
     try {
       const productId = req.params.id;
+      const adminId = req.admin.id;
 
-      if (!validId(productId)) {
+      if (!/^[1-9]\d*$/.test(productId)) {
         return res.status(400).json({
           success: false,
-          message: "Invalid product ID",
+          message: "Invalid product ID"
         });
       }
 
@@ -638,14 +685,14 @@ router.patch(
       if (!products.length) {
         return res.status(404).json({
           success: false,
-          message: "Product not found",
+          message: "Product not found"
         });
       }
 
       if (products[0].status !== "pending") {
         return res.status(400).json({
           success: false,
-          message: "Only pending products can be approved",
+          message: "Only pending products can be approved"
         });
       }
 
@@ -657,27 +704,30 @@ router.patch(
              approved_at = NOW(),
              updated_at = NOW()
          WHERE id = ?`,
-        [req.admin.id, productId]
+        [adminId, productId]
       );
 
       return res.json({
         success: true,
         message: "Product approved successfully",
         product_id: Number(productId),
-        status: "active",
+        status: "active"
       });
+
     } catch (error) {
       console.error("APPROVE PRODUCT ERROR:", error);
 
       return res.status(500).json({
         success: false,
-        message: "Could not approve product",
+        message: "Could not approve product"
       });
     }
   }
 );
 
+
 // PATCH /admin/seller-products/:id/reject
+// Admin: Reject seller product
 
 router.patch(
   "/seller-products/:id/reject",
@@ -685,29 +735,30 @@ router.patch(
   async (req, res) => {
     try {
       const productId = req.params.id;
+      const adminId = req.admin.id;
 
       const reason = String(
         req.body?.reason || req.body?.admin_remarks || ""
       ).trim();
 
-      if (!validId(productId)) {
+      if (!/^[1-9]\d*$/.test(productId)) {
         return res.status(400).json({
           success: false,
-          message: "Invalid product ID",
+          message: "Invalid product ID"
         });
       }
 
       if (!reason) {
         return res.status(400).json({
           success: false,
-          message: "Rejection reason is required",
+          message: "Rejection reason is required"
         });
       }
 
       if (reason.length > 2000) {
         return res.status(400).json({
           success: false,
-          message: "Rejection reason cannot exceed 2000 characters",
+          message: "Rejection reason cannot exceed 2000 characters"
         });
       }
 
@@ -722,14 +773,14 @@ router.patch(
       if (!products.length) {
         return res.status(404).json({
           success: false,
-          message: "Product not found",
+          message: "Product not found"
         });
       }
 
       if (products[0].status !== "pending") {
         return res.status(400).json({
           success: false,
-          message: "Only pending products can be rejected",
+          message: "Only pending products can be rejected"
         });
       }
 
@@ -741,7 +792,7 @@ router.patch(
              approved_at = NULL,
              updated_at = NOW()
          WHERE id = ?`,
-        [reason, req.admin.id, productId]
+        [reason, adminId, productId]
       );
 
       return res.json({
@@ -749,14 +800,15 @@ router.patch(
         message: "Product rejected successfully",
         product_id: Number(productId),
         status: "rejected",
-        admin_remarks: reason,
+        admin_remarks: reason
       });
+
     } catch (error) {
       console.error("REJECT PRODUCT ERROR:", error);
 
       return res.status(500).json({
         success: false,
-        message: "Could not reject product",
+        message: "Could not reject product"
       });
     }
   }
@@ -768,18 +820,15 @@ router.patch(
 // PATCH /admin/tickets/:id/status
 // ======================================================
 
+// GET ALL SUPPORT TICKETS
 router.get("/tickets", verifyAdmin, async (req, res) => {
   try {
     const { status, search } = req.query;
 
-    const page = Math.max(
-      1,
-      parseInt(req.query.page, 10) || 1
-    );
-
+    const page = Math.max(1, parseInt(req.query.page) || 1);
     const limit = Math.min(
       1000,
-      Math.max(1, parseInt(req.query.limit, 10) || 20)
+      Math.max(1, parseInt(req.query.limit) || 20)
     );
 
     const offset = (page - 1) * limit;
@@ -829,11 +878,11 @@ router.get("/tickets", verifyAdmin, async (req, res) => {
         s.enrollmentNumber AS enrollmentNumber,
         s.mobile AS mobile,
         s.email AS email
-       FROM support_tickets t
-       LEFT JOIN sellers s ON s.id = t.seller_id
-       ${whereSql}
-       ORDER BY t.id DESC
-       LIMIT ? OFFSET ?`,
+      FROM support_tickets t
+      LEFT JOIN sellers s ON s.id = t.seller_id
+      ${whereSql}
+      ORDER BY t.id DESC
+      LIMIT ? OFFSET ?`,
       [...params, limit, offset]
     );
 
@@ -845,13 +894,14 @@ router.get("/tickets", verifyAdmin, async (req, res) => {
       params
     );
 
-    return res.json({
+    return res.status(200).json({
       success: true,
       total: Number(countResult.total),
       page,
       limit,
       tickets,
     });
+
   } catch (error) {
     console.error("ADMIN FETCH TICKETS ERROR:", error);
 
@@ -863,91 +913,101 @@ router.get("/tickets", verifyAdmin, async (req, res) => {
   }
 });
 
-router.patch("/tickets/:id/status", verifyAdmin, async (req, res) => {
-  try {
-    const ticketId = Number(req.params.id);
-    const status = String(req.body?.status || "").toLowerCase();
 
-    if (!Number.isInteger(ticketId) || ticketId <= 0) {
-      return res.status(400).json({
-        success: false,
-        message: "Invalid ticket ID.",
-      });
-    }
-
-    if (
-      ![
-        "open",
-        "in_progress",
-        "waiting_for_seller",
-        "resolved",
-        "closed",
-      ].includes(status)
-    ) {
-      return res.status(400).json({
-        success: false,
-        message: "Invalid ticket status.",
-      });
-    }
-
-    const [[ticket]] = await pool.query(
-      `SELECT id, seller_id, ticket_number
-       FROM support_tickets
-       WHERE id = ?
-       LIMIT 1`,
-      [ticketId]
-    );
-
-    if (!ticket) {
-      return res.status(404).json({
-        success: false,
-        message: "Ticket not found.",
-      });
-    }
-
-    await pool.query(
-      `UPDATE support_tickets
-       SET status = ?, updated_at = NOW()
-       WHERE id = ?`,
-      [status, ticketId]
-    );
-
+// UPDATE TICKET STATUS
+router.patch(
+  "/tickets/:id/status",
+  verifyAdmin,
+  async (req, res) => {
     try {
+      const ticketId = Number(req.params.id);
+
+      const status = String(
+        req.body.status || ""
+      ).toLowerCase();
+
+      if (!Number.isInteger(ticketId) || ticketId <= 0) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid ticket ID.",
+        });
+      }
+
+      if (!["open", "in_progress", "waiting_for_seller", "resolved", "closed"].includes(status)) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid ticket status.",
+        });
+      }
+
+      const [[ticket]] = await pool.query(
+        `SELECT id, seller_id, ticket_number
+         FROM support_tickets
+         WHERE id = ?
+         LIMIT 1`,
+        [ticketId]
+      );
+
+      if (!ticket) {
+        return res.status(404).json({
+          success: false,
+          message: "Ticket not found.",
+        });
+      }
+
       await pool.query(
-        `INSERT INTO notifications
-          (seller_id, title, message, notification_type,
-           reference_type, reference_id, is_read)
-         VALUES (?, ?, ?, 'support_ticket', 'support_ticket', ?, 0)`,
-        [
-          ticket.seller_id,
-          "Ticket Updated",
-          `Your support ticket ${ticket.ticket_number} is now ${status}.`,
-          ticketId,
-        ]
+        `UPDATE support_tickets
+         SET status = ?, updated_at = NOW()
+         WHERE id = ?`,
+        [status, ticketId]
       );
-    } catch (notificationError) {
-      console.error(
-        "ADMIN TICKET NOTIFICATION ERROR:",
-        notificationError
-      );
+
+      try {
+        await pool.query(
+          `INSERT INTO notifications
+          (
+            seller_id,
+            title,
+            message,
+            notification_type,
+            reference_type,
+            reference_id,
+            is_read
+          )
+          VALUES (?, ?, ?, 'support_ticket', 'support_ticket', ?, 0)`,
+          [
+            ticket.seller_id,
+            "Ticket Updated",
+            `Your support ticket ${ticket.ticket_number} is now ${status}.`,
+            ticketId,
+          ]
+        );
+      } catch (notificationError) {
+        console.error(
+          "ADMIN TICKET NOTIFICATION ERROR:",
+          notificationError
+        );
+      }
+
+      return res.status(200).json({
+        success: true,
+        message: "Ticket status updated successfully.",
+        ticketId,
+        status,
+      });
+
+    } catch (error) {
+      console.error("ADMIN UPDATE TICKET STATUS ERROR:", error);
+
+      return res.status(500).json({
+        success: false,
+        message: "Unable to update ticket status.",
+        error: error.message,
+      });
     }
-
-    return res.json({
-      success: true,
-      message: "Ticket status updated successfully.",
-      ticketId,
-      status,
-    });
-  } catch (error) {
-    console.error("ADMIN UPDATE TICKET STATUS ERROR:", error);
-
-    return res.status(500).json({
-      success: false,
-      message: "Unable to update ticket status.",
-      error: error.message,
-    });
   }
-});
+);
+
 
 // ======================================================
 // SUPPORT TICKETS - CONVERSATION AND REPLY
@@ -956,7 +1016,6 @@ router.patch("/tickets/:id/status", verifyAdmin, async (req, res) => {
 // ======================================================
 
 const UPLOAD_DIR = path.resolve(__dirname, "../../uploads");
-
 fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 
 const EXTENSIONS = {
@@ -968,103 +1027,67 @@ const EXTENSIONS = {
 const upload = multer({
   storage: multer.diskStorage({
     destination: (req, file, cb) => cb(null, UPLOAD_DIR),
-
     filename: (req, file, cb) =>
-      cb(
-        null,
-        `${crypto.randomUUID()}${EXTENSIONS[file.mimetype]}`
-      ),
+      cb(null, `${crypto.randomUUID()}${EXTENSIONS[file.mimetype]}`),
   }),
-
-  limits: {
-    fileSize: 5 * 1024 * 1024,
-    files: 1,
-  },
-
+  limits: { fileSize: 5 * 1024 * 1024, files: 1 },
   fileFilter: (req, file, cb) =>
     EXTENSIONS[file.mimetype]
       ? cb(null, true)
       : cb(new Error("Only JPG, PNG and PDF files are allowed.")),
 });
 
-const removeFile = (file) =>
-  file?.path && fs.unlink(file.path, () => {});
+const removeFile = (file) => file?.path && fs.unlink(file.path, () => {});
 
 const fail = (res, status, message) =>
-  res.status(status).json({
-    success: false,
-    message,
-  });
+  res.status(status).json({ success: false, message });
 
 async function findTicket(id) {
   const [rows] = await pool.query(
-    `SELECT
-       id,
-       ticket_number AS ticketNumber,
-       seller_id AS sellerId,
-       category,
-       category AS subject,
-       order_awb AS orderId,
-       order_awb AS orderAwb,
-       message,
-       attachment,
-       status,
-       created_at AS createdAt,
-       updated_at AS updatedAt
+    `SELECT id, ticket_number AS ticketNumber, seller_id AS sellerId,
+            category, category AS subject, order_awb AS orderId,
+            order_awb AS orderAwb, message, attachment, status,
+            created_at AS createdAt, updated_at AS updatedAt
      FROM support_tickets
      WHERE ticket_number = ? OR id = ?
      LIMIT 1`,
     [id, id]
   );
-
   return rows[0];
 }
 
+// GET /admin/tickets/:id
 router.get("/tickets/:id", verifyAdmin, async (req, res) => {
   try {
     const ticket = await findTicket(req.params.id);
-
-    if (!ticket) {
-      return fail(res, 404, "Ticket not found.");
-    }
+    if (!ticket) return fail(res, 404, "Ticket not found.");
 
     const [replies] = await pool.query(
-      `SELECT
-         id,
-         ticket_id AS ticketId,
-         sender_type AS senderType,
-         sender_id AS senderId,
-         message,
-         attachment,
-         created_at AS createdAt
+      `SELECT id, ticket_id AS ticketId, sender_type AS senderType,
+              sender_id AS senderId, message, attachment,
+              created_at AS createdAt
        FROM support_ticket_replies
        WHERE ticket_id = ?
        ORDER BY id ASC`,
       [ticket.id]
     );
 
-    return res.json({
-      success: true,
-      ticket,
-      replies,
-    });
+    return res.json({ success: true, ticket, replies });
   } catch (error) {
     console.error("ADMIN FETCH TICKET ERROR:", error);
-
     return fail(res, 500, "Unable to load ticket conversation.");
   }
 });
 
+// POST /admin/tickets/:id/replies
 router.post(
   "/tickets/:id/replies",
   verifyAdmin,
-
   (req, res, next) => {
     upload.single("attachment")(req, res, (error) =>
       error ? fail(res, 400, error.message) : next()
     );
   },
-
   async (req, res) => {
     const reject = (status, message) => {
       removeFile(req.file);
@@ -1073,38 +1096,22 @@ router.post(
 
     try {
       const message = String(req.body?.message || "").trim();
-
-      if (!message) {
-        return reject(400, "Reply message is required.");
-      }
-
+      if (!message) return reject(400, "Reply message is required.");
       if (message.length > 500) {
         return reject(400, "Reply cannot exceed 500 characters.");
       }
 
       const ticket = await findTicket(req.params.id);
+      if (!ticket) return reject(404, "Ticket not found.");
 
-      if (!ticket) {
-        return reject(404, "Ticket not found.");
-      }
-
-      if (
-        ["closed", "resolved"].includes(
-          String(ticket.status).toLowerCase()
-        )
-      ) {
+      if (["closed", "resolved"].includes(String(ticket.status).toLowerCase())) {
         return reject(400, "This ticket is closed.");
       }
 
       const adminId = req.admin.id;
+      if (!adminId) return reject(401, "Admin ID not found.");
 
-      if (!adminId) {
-        return reject(401, "Admin ID not found.");
-      }
-
-      const attachment = req.file
-        ? `uploads/${req.file.filename}`
-        : null;
+      const attachment = req.file ? `uploads/${req.file.filename}` : null;
 
       const [result] = await pool.query(
         `INSERT INTO support_ticket_replies
@@ -1113,12 +1120,12 @@ router.post(
         [ticket.id, adminId, message, attachment]
       );
 
+      // Reply save ho chuki hai; neeche ki error se request fail nahi honi chahiye
       try {
         await pool.query(
           "UPDATE support_tickets SET updated_at = NOW() WHERE id = ?",
           [ticket.id]
         );
-
         await pool.query(
           `INSERT INTO notifications
              (seller_id, title, message, notification_type,
@@ -1138,7 +1145,6 @@ router.post(
       return res.status(201).json({
         success: true,
         message: "Reply sent successfully.",
-
         reply: {
           id: result.insertId,
           ticketId: ticket.id,
@@ -1151,43 +1157,37 @@ router.post(
       });
     } catch (error) {
       console.error("ADMIN TICKET REPLY ERROR:", error);
-
       return reject(500, "Unable to send ticket reply.");
     }
   }
 );
-
 // ======================================================
 // CALL SUPPORT - ADMIN
+// GET   /admin/call-support/managers
+// GET   /admin/call-support/stats
+// GET   /admin/call-support/calendar?month=YYYY-MM
+// GET   /admin/call-support/slots-summary?date=YYYY-MM-DD
+// GET   /admin/call-support/slots?date=YYYY-MM-DD&manager=ID
+// GET   /admin/call-support/bookings
+// POST  /admin/call-support/bookings
+// PATCH /admin/call-support/bookings/:id/status
+//
+// Tables: support_bookings, support_slots, support_managers, sellers
+// (PASTE THIS BLOCK just above `module.exports = router;`)
 // ======================================================
 
 const CS_ISO = /^\d{4}-\d{2}-\d{2}$/;
+const CS_STATUSES = ["Confirmed", "Completed", "Cancelled"];
 
-const CS_STATUSES = [
-  "Confirmed",
-  "Completed",
-  "Cancelled",
-];
-
+// sellers table columns
 const CS_S_NAME = "s.fullName";
 const CS_S_PHONE = "s.mobile";
-const CS_S_PHOTO = "NULL";
+const CS_S_PHOTO = "NULL"; // photo URL column ho to e.g. s.profilePhoto
+const CS_S_CODE = "COALESCE(NULLIF(s.enrollmentNumber, ''), CONCAT('SLR-', s.id))";
 
-const CS_S_CODE =
-  "COALESCE(NULLIF(s.enrollmentNumber, ''), CONCAT('SLR-', s.id))";
-
-const csOk = (res, data = {}) =>
-  res.json({
-    success: true,
-    ...data,
-  });
-
+const csOk = (res, data = {}) => res.json({ success: true, ...data });
 const csFail = (res, code, message) =>
-  res.status(code).json({
-    success: false,
-    message,
-  });
-
+  res.status(code).json({ success: false, message });
 const csWrap = (fn) => (req, res) =>
   fn(req, res).catch((error) => {
     console.error("ADMIN CALL SUPPORT ERROR:", error);
@@ -1196,268 +1196,143 @@ const csWrap = (fn) => (req, res) =>
 
 function csToday() {
   const n = new Date();
-
-  return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(
-    2,
-    "0"
-  )}-${String(n.getDate()).padStart(2, "0")}`;
+  return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, "0")}-${String(n.getDate()).padStart(2, "0")}`;
 }
 
 function csWorkingDay(dateString, workingDays) {
   const day = new Date(`${dateString}T12:00:00`).getDay();
-
-  const days = String(
-    workingDays || "Monday-Saturday"
-  ).toLowerCase();
-
-  if (days.includes("monday-friday")) {
-    return day >= 1 && day <= 5;
-  }
-
+  const days = String(workingDays || "Monday-Saturday").toLowerCase();
+  if (days.includes("monday-friday")) return day >= 1 && day <= 5;
   return day >= 1 && day <= 6;
 }
 
 const csToMin = (t) => {
   const p = String(t).slice(0, 8).split(":");
-
   return Number(p[0]) * 60 + Number(p[1]);
 };
-
 const csToTime = (m) =>
-  `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(
-    m % 60
-  ).padStart(2, "0")}:00`;
+  `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}:00`;
 
-// ======================================================
-// GENERATE 30 MINUTE SUPPORT SLOTS
-// ======================================================
-
+// seller wale router jaisa slot generation (30 min)
 async function csGenerateSlots(date, manager) {
   const [existing] = await pool.query(
-    `SELECT id
-     FROM support_slots
-     WHERE manager_id = ? AND slot_date = ?
-     LIMIT 1`,
+    "SELECT id FROM support_slots WHERE manager_id = ? AND slot_date = ? LIMIT 1",
     [manager.id, date]
   );
-
-  if (
-    existing.length ||
-    !csWorkingDay(date, manager.working_days)
-  ) {
-    return;
-  }
+  if (existing.length || !csWorkingDay(date, manager.working_days)) return;
 
   const start = csToMin(manager.start_time);
   const end = csToMin(manager.end_time);
-
   const values = [];
 
   for (let m = start; m + 30 <= end; m += 30) {
-    values.push([
-      manager.id,
-      date,
-      csToTime(m),
-      csToTime(m + 30),
-    ]);
+    values.push([manager.id, date, csToTime(m), csToTime(m + 30)]);
   }
 
   if (values.length) {
     await pool.query(
-      `INSERT IGNORE INTO support_slots
-       (manager_id, slot_date, start_time, end_time)
-       VALUES ?`,
+      "INSERT IGNORE INTO support_slots (manager_id, slot_date, start_time, end_time) VALUES ?",
       [values]
     );
   }
 }
 
-// ======================================================
-// GET SUPPORT MANAGERS
-// GET /admin/call-support/managers
-// ======================================================
-
+// GET managers
 router.get(
   "/call-support/managers",
   verifyAdmin,
-
   csWrap(async (req, res) => {
     const [managers] = await pool.query(
-      `SELECT id, name, phone
-       FROM support_managers
-       WHERE is_active = 1
-       ORDER BY name`
+      "SELECT id, name, phone FROM support_managers WHERE is_active = 1 ORDER BY name"
     );
-
     csOk(res, { managers });
   })
 );
 
-// ======================================================
-// GET SUPPORT STATS
-// GET /admin/call-support/stats
-// ======================================================
-
+// GET stats (last 30 days vs previous 30)
 router.get(
   "/call-support/stats",
   verifyAdmin,
-
   csWrap(async (req, res) => {
-    const cur =
-      "created_at >= NOW() - INTERVAL 30 DAY";
-
+    const cur = "created_at >= NOW() - INTERVAL 30 DAY";
     const prev =
       "created_at < NOW() - INTERVAL 30 DAY AND created_at >= NOW() - INTERVAL 60 DAY";
-
-    const UP =
-      "(status = 'Confirmed' AND booking_date >= CURDATE())";
+    const UP = "(status = 'Confirmed' AND booking_date >= CURDATE())";
 
     const [[r]] = await pool.query(`
       SELECT
         COUNT(*) total,
-
         COALESCE(SUM(status = 'Completed'), 0) completed,
-
         COALESCE(SUM(${UP}), 0) upcoming,
-
         COALESCE(SUM(status = 'Cancelled'), 0) cancelled,
-
         COALESCE(SUM(${cur}), 0) c_total,
-
         COALESCE(SUM(${prev}), 0) p_total,
-
         COALESCE(SUM(status = 'Completed' AND ${cur}), 0) c_completed,
-
         COALESCE(SUM(status = 'Completed' AND ${prev}), 0) p_completed,
-
         COALESCE(SUM(${UP} AND ${cur}), 0) c_upcoming,
-
         COALESCE(SUM(${UP} AND ${prev}), 0) p_upcoming,
-
         COALESCE(SUM(status = 'Cancelled' AND ${cur}), 0) c_cancelled,
-
         COALESCE(SUM(status = 'Cancelled' AND ${prev}), 0) p_cancelled
-
-      FROM support_bookings
-    `);
+      FROM support_bookings`);
 
     const pct = (c, p) => {
       c = Number(c);
       p = Number(p);
-
-      return !p
-        ? c
-          ? null
-          : 0
-        : Math.round(((c - p) / p) * 100);
+      return !p ? (c ? null : 0) : Math.round(((c - p) / p) * 100);
     };
 
     csOk(res, {
       stats: {
-        total: {
-          value: Number(r.total),
-          delta: pct(r.c_total, r.p_total),
-        },
-
-        completed: {
-          value: Number(r.completed),
-          delta: pct(r.c_completed, r.p_completed),
-        },
-
-        upcoming: {
-          value: Number(r.upcoming),
-          delta: pct(r.c_upcoming, r.p_upcoming),
-        },
-
-        cancelled: {
-          value: Number(r.cancelled),
-          delta: pct(r.c_cancelled, r.p_cancelled),
-        },
+        total: { value: Number(r.total), delta: pct(r.c_total, r.p_total) },
+        completed: { value: Number(r.completed), delta: pct(r.c_completed, r.p_completed) },
+        upcoming: { value: Number(r.upcoming), delta: pct(r.c_upcoming, r.p_upcoming) },
+        cancelled: { value: Number(r.cancelled), delta: pct(r.c_cancelled, r.p_cancelled) },
       },
     });
   })
 );
 
-// ======================================================
-// GET SUPPORT CALENDAR
-// GET /admin/call-support/calendar
-// ======================================================
-
+// GET calendar: booked dates of a month
 router.get(
   "/call-support/calendar",
   verifyAdmin,
-
   csWrap(async (req, res) => {
     const month = String(req.query.month || "");
-
-    if (!/^\d{4}-\d{2}$/.test(month)) {
-      return csFail(res, 400, "Invalid month");
-    }
+    if (!/^\d{4}-\d{2}$/.test(month)) return csFail(res, 400, "Invalid month");
 
     const [rows] = await pool.query(
-      `SELECT DISTINCT
-         DATE_FORMAT(booking_date, '%Y-%m-%d') d
+      `SELECT DISTINCT DATE_FORMAT(booking_date, '%Y-%m-%d') d
        FROM support_bookings
        WHERE DATE_FORMAT(booking_date, '%Y-%m') = ?
          AND status <> 'Cancelled'`,
       [month]
     );
-
-    csOk(res, {
-      dates: rows.map((x) => x.d),
-    });
+    csOk(res, { dates: rows.map((x) => x.d) });
   })
 );
 
-// ======================================================
-// GET SUPPORT SLOT SUMMARY
-// GET /admin/call-support/slots-summary
-// ======================================================
-
+// GET slot summary of a date
 router.get(
   "/call-support/slots-summary",
   verifyAdmin,
-
   csWrap(async (req, res) => {
-    const date = CS_ISO.test(req.query.date || "")
-      ? req.query.date
-      : csToday();
+    const date = CS_ISO.test(req.query.date || "") ? req.query.date : csToday();
 
     if (date >= csToday()) {
       const [managers] = await pool.query(
         `SELECT id, working_days, start_time, end_time
-         FROM support_managers
-         WHERE is_active = 1`
+         FROM support_managers WHERE is_active = 1`
       );
-
-      for (const manager of managers) {
-        await csGenerateSlots(date, manager);
-      }
+      for (const m of managers) await csGenerateSlots(date, m);
     }
 
     const [[r]] = await pool.query(
-      `SELECT
-         COUNT(*) total,
-
-         COALESCE(SUM(sl.is_available = 0), 0) booked,
-
-         COALESCE(
-           SUM(
-             sl.is_available = 1
-             AND (
-               sl.slot_date > CURDATE()
-               OR sl.start_time > CURTIME()
-             )
-           ),
-           0
-         ) available
-
+      `SELECT COUNT(*) total,
+              COALESCE(SUM(sl.is_available = 0), 0) booked,
+              COALESCE(SUM(sl.is_available = 1
+                AND (sl.slot_date > CURDATE() OR sl.start_time > CURTIME())), 0) available
        FROM support_slots sl
-
-       JOIN support_managers m
-         ON m.id = sl.manager_id
-         AND m.is_active = 1
-
+       JOIN support_managers m ON m.id = sl.manager_id AND m.is_active = 1
        WHERE sl.slot_date = ?`,
       [date]
     );
@@ -1470,52 +1345,34 @@ router.get(
   })
 );
 
-// ======================================================
-// GET MANAGER SLOTS
-// GET /admin/call-support/slots
-// ======================================================
-
+// GET slots of a manager on a date (manual booking)
 router.get(
   "/call-support/slots",
   verifyAdmin,
-
   csWrap(async (req, res) => {
     const date = req.query.date;
-
     if (!CS_ISO.test(date || "") || date < csToday()) {
-      return csFail(
-        res,
-        400,
-        "Please select a valid current or future date."
-      );
+      return csFail(res, 400, "Please select a valid current or future date.");
     }
 
     const [[manager]] = await pool.query(
       `SELECT id, working_days, start_time, end_time
-       FROM support_managers
-       WHERE id = ? AND is_active = 1`,
+       FROM support_managers WHERE id = ? AND is_active = 1`,
       [Number(req.query.manager)]
     );
-
-    if (!manager) {
-      return csFail(res, 404, "Manager not found.");
-    }
+    if (!manager) return csFail(res, 404, "Manager not found.");
 
     if (!csWorkingDay(date, manager.working_days)) {
-      return csOk(res, {
-        slots: [],
-        message: "Support is not available on this day.",
-      });
+      return csOk(res, { slots: [], message: "Support is not available on this day." });
     }
 
     await csGenerateSlots(date, manager);
 
     const [slots] = await pool.query(
-      `SELECT
-         id,
-         TIME_FORMAT(start_time, '%H:%i:%s') AS start_time,
-         TIME_FORMAT(end_time, '%H:%i:%s') AS end_time,
-         is_available
+      `SELECT id,
+              TIME_FORMAT(start_time, '%H:%i:%s') AS start_time,
+              TIME_FORMAT(end_time, '%H:%i:%s') AS end_time,
+              is_available
        FROM support_slots
        WHERE manager_id = ? AND slot_date = ?
        ORDER BY start_time ASC`,
@@ -1523,228 +1380,107 @@ router.get(
     );
 
     const now = new Date();
-
-    const nowMin =
-      now.getHours() * 60 + now.getMinutes();
+    const nowMin = now.getHours() * 60 + now.getMinutes();
 
     csOk(res, {
-      slots: slots.map((slot) => ({
-        ...slot,
-
+      slots: slots.map((s) => ({
+        ...s,
         is_available:
-          Boolean(slot.is_available) &&
-          !(
-            date === csToday() &&
-            csToMin(slot.start_time) <= nowMin
-          ),
+          Boolean(s.is_available) &&
+          !(date === csToday() && csToMin(s.start_time) <= nowMin),
       })),
     });
   })
 );
 
-// ======================================================
-// GET SUPPORT BOOKINGS
-// GET /admin/call-support/bookings
-// ======================================================
-
+// GET bookings (filters + pagination)
 router.get(
   "/call-support/bookings",
   verifyAdmin,
-
   csWrap(async (req, res) => {
     const q = req.query;
-
     const where = ["1 = 1"];
     const params = [];
 
-    if (q.tab === "upcoming") {
-      where.push(
-        "(b.status = 'Confirmed' AND b.booking_date >= CURDATE())"
-      );
-    } else if (q.tab === "completed") {
-      where.push("b.status = 'Completed'");
-    } else if (q.tab === "cancelled") {
-      where.push("b.status = 'Cancelled'");
-    }
+    if (q.tab === "upcoming") where.push("(b.status = 'Confirmed' AND b.booking_date >= CURDATE())");
+    else if (q.tab === "completed") where.push("b.status = 'Completed'");
+    else if (q.tab === "cancelled") where.push("b.status = 'Cancelled'");
 
     if (CS_STATUSES.includes(q.status)) {
       where.push("b.status = ?");
       params.push(q.status);
     }
-
-    if (q.manager && validId(q.manager)) {
+    if (q.manager) {
       where.push("b.manager_id = ?");
       params.push(Number(q.manager));
     }
-
     if (CS_ISO.test(q.date || "")) {
       where.push("b.booking_date = ?");
       params.push(q.date);
     } else {
-      if (CS_ISO.test(q.from || "")) {
-        where.push("b.booking_date >= ?");
-        params.push(q.from);
-      }
-
-      if (CS_ISO.test(q.to || "")) {
-        where.push("b.booking_date <= ?");
-        params.push(q.to);
-      }
+      if (CS_ISO.test(q.from || "")) { where.push("b.booking_date >= ?"); params.push(q.from); }
+      if (CS_ISO.test(q.to || "")) { where.push("b.booking_date <= ?"); params.push(q.to); }
     }
-
     if (q.q && String(q.q).trim()) {
       const like = `%${String(q.q).trim()}%`;
-
-      where.push(`(
-        ${CS_S_NAME} LIKE ?
-        OR ${CS_S_PHONE} LIKE ?
-        OR s.email LIKE ?
-        OR s.enrollmentNumber LIKE ?
-        OR b.booking_reference LIKE ?
-      )`);
-
+      where.push(`(${CS_S_NAME} LIKE ? OR ${CS_S_PHONE} LIKE ? OR s.email LIKE ?
+                   OR s.enrollmentNumber LIKE ? OR b.booking_reference LIKE ?)`);
       params.push(like, like, like, like, like);
     }
 
-    const limit = Math.min(
-      Math.max(parseInt(q.limit, 10) || 10, 1),
-      100
-    );
-
-    const page = Math.max(
-      parseInt(q.page, 10) || 1,
-      1
-    );
-
+    const limit = Math.min(Math.max(parseInt(q.limit, 10) || 10, 1), 100);
+    const page = Math.max(parseInt(q.page, 10) || 1, 1);
     const W = where.join(" AND ");
-
-    const FROM = `
-      FROM support_bookings b
-
-      JOIN sellers s
-        ON s.id = b.seller_id
-
-      LEFT JOIN support_managers m
-        ON m.id = b.manager_id
-    `;
+    const FROM = `FROM support_bookings b
+                  JOIN sellers s ON s.id = b.seller_id
+                  LEFT JOIN support_managers m ON m.id = b.manager_id`;
 
     const [[{ total }]] = await pool.query(
-      `SELECT COUNT(*) total
-       ${FROM}
-       WHERE ${W}`,
-      params
+      `SELECT COUNT(*) total ${FROM} WHERE ${W}`, params
     );
 
     const [rows] = await pool.query(
-      `SELECT
-         b.id,
-         b.booking_reference,
-         b.seller_id,
-
-         ${CS_S_CODE} AS seller_code,
-         ${CS_S_NAME} AS seller_name,
-         ${CS_S_PHONE} AS seller_phone,
-         ${CS_S_PHOTO} AS seller_photo,
-
-         b.manager_id,
-         m.name AS manager_name,
-         m.phone AS manager_phone,
-
-         DATE_FORMAT(
-           b.booking_date,
-           '%Y-%m-%d'
-         ) AS booking_date,
-
-         TIME_FORMAT(
-           b.start_time,
-           '%H:%i:%s'
-         ) AS start_time,
-
-         TIME_FORMAT(
-           b.end_time,
-           '%H:%i:%s'
-         ) AS end_time,
-
-         b.support_type,
-         b.status
-
+      `SELECT b.id, b.booking_reference, b.seller_id,
+              ${CS_S_CODE} AS seller_code,
+              ${CS_S_NAME} AS seller_name,
+              ${CS_S_PHONE} AS seller_phone,
+              ${CS_S_PHOTO} AS seller_photo,
+              b.manager_id, m.name AS manager_name, m.phone AS manager_phone,
+              DATE_FORMAT(b.booking_date, '%Y-%m-%d') AS booking_date,
+              TIME_FORMAT(b.start_time, '%H:%i:%s') AS start_time,
+              TIME_FORMAT(b.end_time, '%H:%i:%s') AS end_time,
+              b.support_type, b.status
        ${FROM}
-
        WHERE ${W}
-
        ORDER BY b.booking_date DESC, b.start_time DESC
-
        LIMIT ? OFFSET ?`,
       [...params, limit, (page - 1) * limit]
     );
 
-    csOk(res, {
-      rows,
-      total: Number(total),
-    });
+    csOk(res, { rows, total: Number(total) });
   })
 );
 
-// ======================================================
-// MANUAL SUPPORT BOOKING
-// POST /admin/call-support/bookings
-// ======================================================
-
+// POST manual booking (admin books a slot for a seller)
 router.post(
   "/call-support/bookings",
   verifyAdmin,
-
   csWrap(async (req, res) => {
-    const {
-      seller,
-      slot_id,
-      support_type,
-    } = req.body || {};
-
+    const { seller, slot_id, support_type } = req.body || {};
     const slotId = Number(slot_id);
+    const type = String(support_type || "").trim();
+    const sellerText = String(seller || "").trim();
 
-    const type = String(
-      support_type || ""
-    ).trim();
+    if (!sellerText) return csFail(res, 400, "Seller ID / enrollment number required.");
+    if (!slotId || !type) return csFail(res, 400, "Slot and support type are required.");
 
-    const sellerText = String(
-      seller || ""
-    ).trim();
-
-    if (!sellerText) {
-      return csFail(
-        res,
-        400,
-        "Seller ID / enrollment number required."
-      );
-    }
-
-    if (!validId(slotId) || !type) {
-      return csFail(
-        res,
-        400,
-        "Slot and support type are required."
-      );
-    }
-
-    const idMatch = sellerText.match(
-      /^(?:SLR-)?(\d+)$/i
+    // "SLR-12" / "12" => seller id, ya enrollment number
+    const idMatch = sellerText.match(/^(?:SLR-)?(\d+)$/i);
+    const [[s]] = await pool.query(
+      "SELECT id FROM sellers WHERE enrollmentNumber = ? OR id = ? LIMIT 1",
+      [sellerText, idMatch ? Number(idMatch[1]) : 0]
     );
-
-    const [[sellerRow]] = await pool.query(
-      `SELECT id
-       FROM sellers
-       WHERE enrollmentNumber = ? OR id = ?
-       LIMIT 1`,
-      [
-        sellerText,
-        idMatch ? Number(idMatch[1]) : 0,
-      ]
-    );
-
-    if (!sellerRow) {
-      return csFail(res, 404, "Seller not found.");
-    }
+    if (!s) return csFail(res, 404, "Seller not found.");
 
     const connection = await pool.getConnection();
 
@@ -1752,90 +1488,42 @@ router.post(
       await connection.beginTransaction();
 
       const [slotRows] = await connection.query(
-        `SELECT *
-         FROM support_slots
-         WHERE id = ?
-         FOR UPDATE`,
-        [slotId]
+        "SELECT * FROM support_slots WHERE id = ? FOR UPDATE", [slotId]
       );
-
       const slot = slotRows[0];
 
       if (!slot || !slot.is_available) {
         await connection.rollback();
-
-        return csFail(
-          res,
-          409,
-          "This slot is no longer available."
-        );
+        return csFail(res, 409, "This slot is no longer available.");
       }
 
       const [upd] = await connection.query(
-        `UPDATE support_slots
-         SET is_available = 0
-         WHERE id = ? AND is_available = 1`,
+        "UPDATE support_slots SET is_available = 0 WHERE id = ? AND is_available = 1",
         [slot.id]
       );
-
       if (upd.affectedRows !== 1) {
         await connection.rollback();
-
-        return csFail(
-          res,
-          409,
-          "This slot has just been booked."
-        );
+        return csFail(res, 409, "This slot has just been booked.");
       }
 
-      const reference =
-        "CS" +
-        Date.now() +
-        Math.floor(1000 + Math.random() * 9000);
+      const reference = "CS" + Date.now() + Math.floor(1000 + Math.random() * 9000);
 
-      const [result] = await connection.query(
+      const [r] = await connection.query(
         `INSERT INTO support_bookings
-           (
-             booking_reference,
-             seller_id,
-             manager_id,
-             slot_id,
-             booking_date,
-             start_time,
-             end_time,
-             support_type,
-             status
-           )
+           (booking_reference, seller_id, manager_id, slot_id,
+            booking_date, start_time, end_time, support_type, status)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Confirmed')`,
-        [
-          reference,
-          sellerRow.id,
-          slot.manager_id,
-          slot.id,
-          slot.slot_date,
-          slot.start_time,
-          slot.end_time,
-          type,
-        ]
+        [reference, s.id, slot.manager_id, slot.id,
+         slot.slot_date, slot.start_time, slot.end_time, type]
       );
 
       await connection.commit();
-
-      csOk(res, {
-        id: result.insertId,
-        booking_reference: reference,
-      });
+      csOk(res, { id: r.insertId, booking_reference: reference });
     } catch (error) {
       await connection.rollback();
-
       if (error.code === "ER_DUP_ENTRY") {
-        return csFail(
-          res,
-          409,
-          "This slot is already booked."
-        );
+        return csFail(res, 409, "This slot is already booked.");
       }
-
       throw error;
     } finally {
       connection.release();
@@ -1844,14 +1532,15 @@ router.post(
 );
 
 // ======================================================
-// GET SUPPORT BOOKING DETAILS
+// CALL SUPPORT - BOOKING DETAILS
 // GET /admin/call-support/bookings/:id
+// PATCH /admin/call-support/bookings/:id/note
 // ======================================================
 
+// GET COMPLETE BOOKING DETAILS
 router.get(
   "/call-support/bookings/:id",
   verifyAdmin,
-
   csWrap(async (req, res) => {
     const id = Number(req.params.id);
 
@@ -1861,27 +1550,17 @@ router.get(
 
     const [rows] = await pool.query(
       `SELECT
-         b.*,
-
-         ${CS_S_CODE} AS seller_code,
-         ${CS_S_NAME} AS seller_name,
-         ${CS_S_PHONE} AS seller_phone,
-
-         s.email AS seller_email,
-
-         ${CS_S_PHOTO} AS seller_photo,
-
-         m.name AS manager_name,
-         m.phone AS manager_phone
-
+          b.*,
+          ${CS_S_CODE} AS seller_code,
+          ${CS_S_NAME} AS seller_name,
+          ${CS_S_PHONE} AS seller_phone,
+          s.email AS seller_email,
+          ${CS_S_PHOTO} AS seller_photo,
+          m.name AS manager_name,
+          m.phone AS manager_phone
        FROM support_bookings b
-
-       LEFT JOIN sellers s
-         ON s.id = b.seller_id
-
-       LEFT JOIN support_managers m
-         ON m.id = b.manager_id
-
+       LEFT JOIN sellers s ON s.id = b.seller_id
+       LEFT JOIN support_managers m ON m.id = b.manager_id
        WHERE b.id = ?
        LIMIT 1`,
       [id]
@@ -1891,38 +1570,27 @@ router.get(
       return csFail(res, 404, "Booking not found.");
     }
 
-    csOk(res, {
-      booking: rows[0],
-    });
+    const booking = rows[0];
+
+    csOk(res, { booking });
   })
 );
 
-// ======================================================
-// PATCH ADMIN NOTE
-// PATCH /admin/call-support/bookings/:id/note
-// ======================================================
 
+// SAVE ADMIN NOTE
 router.patch(
   "/call-support/bookings/:id/note",
   verifyAdmin,
-
   csWrap(async (req, res) => {
     const id = Number(req.params.id);
-
-    const note = String(
-      req.body?.admin_note || ""
-    ).trim();
+    const note = String(req.body?.admin_note || "").trim();
 
     if (!Number.isInteger(id) || id <= 0) {
       return csFail(res, 400, "Invalid booking ID.");
     }
 
     if (note.length > 500) {
-      return csFail(
-        res,
-        400,
-        "Note cannot exceed 500 characters."
-      );
+      return csFail(res, 400, "Note cannot exceed 500 characters.");
     }
 
     const [result] = await pool.query(
@@ -1944,29 +1612,52 @@ router.patch(
   })
 );
 
-// ======================================================
-// PATCH BOOKING STATUS
-// PATCH /admin/call-support/bookings/:id/status
-// ======================================================
-
-router.patch(
-  "/call-support/bookings/:id/status",
+// GET CALL SUPPORT BOOKING DETAILS
+router.get(
+  "/call-support/bookings/:id",
   verifyAdmin,
-
   csWrap(async (req, res) => {
     const id = Number(req.params.id);
-    const status = req.body?.status;
 
     if (!Number.isInteger(id) || id <= 0) {
       return csFail(res, 400, "Invalid booking ID.");
     }
 
+    const [rows] = await pool.query(
+      `SELECT
+        b.*,
+        ${CS_S_CODE} AS seller_code,
+        ${CS_S_NAME} AS seller_name,
+        ${CS_S_PHONE} AS seller_phone,
+        s.email AS seller_email,
+        m.name AS manager_name,
+        m.phone AS manager_phone
+       FROM support_bookings b
+       LEFT JOIN sellers s ON s.id = b.seller_id
+       LEFT JOIN support_managers m ON m.id = b.manager_id
+       WHERE b.id = ?
+       LIMIT 1`,
+      [id]
+    );
+
+    if (!rows.length) {
+      return csFail(res, 404, "Booking not found.");
+    }
+
+    csOk(res, { booking: rows[0] });
+  })
+);
+// PATCH booking status: Confirmed -> Completed / Cancelled
+router.patch(
+  "/call-support/bookings/:id/status",
+  verifyAdmin,
+  csWrap(async (req, res) => {
+    const id = Number(req.params.id);
+    const status = req.body && req.body.status;
+
+    if (!Number.isInteger(id) || id <= 0) return csFail(res, 400, "Invalid booking ID.");
     if (!["Completed", "Cancelled"].includes(status)) {
-      return csFail(
-        res,
-        400,
-        "Status must be Completed or Cancelled."
-      );
+      return csFail(res, 400, "Status must be Completed or Cancelled.");
     }
 
     const connection = await pool.getConnection();
@@ -1975,53 +1666,33 @@ router.patch(
       await connection.beginTransaction();
 
       const [rows] = await connection.query(
-        `SELECT *
-         FROM support_bookings
-         WHERE id = ?
-         FOR UPDATE`,
-        [id]
+        "SELECT * FROM support_bookings WHERE id = ? FOR UPDATE", [id]
       );
-
       const booking = rows[0];
 
       if (!booking) {
         await connection.rollback();
-
         return csFail(res, 404, "Booking not found.");
       }
-
       if (booking.status !== "Confirmed") {
         await connection.rollback();
-
-        return csFail(
-          res,
-          400,
-          "Only confirmed bookings can be updated."
-        );
+        return csFail(res, 400, "Only confirmed bookings can be updated.");
       }
 
       await connection.query(
-        `UPDATE support_bookings
-         SET status = ?,
-             updated_at = CURRENT_TIMESTAMP
-         WHERE id = ?`,
+        "UPDATE support_bookings SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
         [status, id]
       );
 
       if (status === "Cancelled") {
         await connection.query(
-          `UPDATE support_slots
-           SET is_available = 1
-           WHERE id = ?`,
+          "UPDATE support_slots SET is_available = 1 WHERE id = ?",
           [booking.slot_id]
         );
       }
 
       await connection.commit();
-
-      csOk(res, {
-        message: `Booking ${status.toLowerCase()}.`,
-      });
+      csOk(res, { message: `Booking ${status.toLowerCase()}.` });
     } catch (error) {
       await connection.rollback();
       throw error;
@@ -2030,627 +1701,4 @@ router.patch(
     }
   })
 );
-
-// ======================================================
-// ADMIN PRODUCT -> SELLER ASSIGNMENT
-//
-// MASTER TABLE:
-// products
-//
-// ASSIGNMENT TABLE:
-// seller_product_assignments
-//
-// GET  /admin/master-products
-// GET  /admin/assignable-products
-// GET  /admin/product-assignments
-// POST /admin/product-assignments
-// ======================================================
-
-// ======================================================
-// PRODUCT IMAGE HELPER
-// ======================================================
-
-const pick = (row, keys, fallback = null) => {
-  for (const key of keys) {
-    if (
-      row[key] !== undefined &&
-      row[key] !== null &&
-      row[key] !== ""
-    ) {
-      return row[key];
-    }
-  }
-
-  return fallback;
-};
-
-const firstImage = (row) => {
-  const direct = pick(row, ["product_image"]);
-
-  if (direct) {
-    return direct;
-  }
-
-  const list = pick(row, ["product_images"]);
-
-  if (!list) {
-    return null;
-  }
-
-  if (Array.isArray(list)) {
-    return list[0] || null;
-  }
-
-  try {
-    const parsed = JSON.parse(list);
-
-    if (Array.isArray(parsed)) {
-      const index = Number(
-        row.primary_image_index || 0
-      );
-
-      return parsed[index] || parsed[0] || null;
-    }
-  } catch {
-    return String(list).split(",")[0].trim() || null;
-  }
-
-  return null;
-};
-
-// ======================================================
-// MASTER PRODUCT RESPONSE FORMAT
-// ======================================================
-
-const shapeAdminProduct = (row) => ({
-  ...row,
-
-  product_name: row.product_name,
-
-  sku_code: row.sku_code || "",
-
-  category_name: row.category_name || "",
-
-  subcategory_name: row.subcategory_name || "",
-
-  price: Number(row.price || 0),
-
-  wholesale_price: Number(row.wholesale_price || 0),
-
-  stock_quantity: Number(row.stock_quantity || 0),
-
-  product_image: firstImage(row),
-});
-
-// ======================================================
-// GET ACTIVE MASTER PRODUCTS
-// Source table: products
-// ======================================================
-
-async function getProductSource(conn = pool) {
-  const [rows] = await conn.query(
-    `SELECT
-       id,
-       category_id,
-       subcategory_id,
-       product_name,
-       sku_code,
-       category_name,
-       subcategory_name,
-       brand_name,
-       product_description,
-       price,
-       wholesale_price,
-       mrp,
-       stock_quantity,
-       product_image,
-       product_images,
-       primary_image_index,
-       product_status,
-       created_at,
-       updated_at
-
-     FROM products
-
-     WHERE product_status = 'active'
-
-     ORDER BY id DESC`
-  );
-
-  return {
-    table: "products",
-    count: rows.length,
-    rows,
-  };
-}
-
-// ======================================================
-// GET MASTER PRODUCTS
-//
-// GET /admin/assignable-products
-// GET /admin/master-products
-// ======================================================
-
-router.get(
-  ["/assignable-products", "/master-products"],
-  verifyAdmin,
-
-  async (req, res) => {
-    try {
-      const source = await getProductSource();
-
-      const products = source.rows.map(
-        shapeAdminProduct
-      );
-
-      return res.json({
-        success: true,
-        source_table: "products",
-        count: products.length,
-        products,
-        data: products,
-      });
-    } catch (error) {
-      console.error(
-        "ADMIN MASTER PRODUCTS ERROR:",
-        error
-      );
-
-      return res.status(500).json({
-        success: false,
-        message: "Master products fetch nahi ho paaye.",
-        error: error.message,
-      });
-    }
-  }
-);
-
-// ======================================================
-// GET PRODUCT ASSIGNMENTS
-// GET /admin/product-assignments
-// ======================================================
-
-router.get(
-  "/product-assignments",
-  verifyAdmin,
-
-  async (req, res) => {
-    try {
-      const {
-        seller_id,
-        search,
-        status,
-      } = req.query;
-
-      let sql = `
-        SELECT
-          a.*,
-
-          s.fullName AS seller_name,
-          s.fullName AS fullName,
-
-          s.email AS seller_email,
-          s.email AS email,
-
-          s.mobile AS seller_mobile,
-
-          s.enrollmentNumber AS enrollment_number
-
-        FROM seller_product_assignments a
-
-        LEFT JOIN sellers s
-          ON s.id = a.seller_id
-
-        WHERE 1 = 1
-      `;
-
-      const params = [];
-
-      if (seller_id) {
-        if (!validId(seller_id)) {
-          return res.status(400).json({
-            success: false,
-            message: "Invalid seller ID",
-          });
-        }
-
-        sql += " AND a.seller_id = ?";
-
-        params.push(Number(seller_id));
-      }
-
-      if (status) {
-        if (
-          !["active", "inactive"].includes(
-            String(status)
-          )
-        ) {
-          return res.status(400).json({
-            success: false,
-            message: "Invalid assignment status",
-          });
-        }
-
-        sql += " AND a.status = ?";
-
-        params.push(String(status));
-      }
-
-      if (search && String(search).trim()) {
-        const term = `%${String(search).trim()}%`;
-
-        sql += ` AND (
-          a.product_name LIKE ?
-          OR a.sku LIKE ?
-          OR s.fullName LIKE ?
-          OR s.email LIKE ?
-          OR s.enrollmentNumber LIKE ?
-          OR s.mobile LIKE ?
-        )`;
-
-        params.push(
-          term,
-          term,
-          term,
-          term,
-          term,
-          term
-        );
-      }
-
-      sql += " ORDER BY a.id DESC";
-
-      const [assignments] = await pool.query(
-        sql,
-        params
-      );
-
-      return res.json({
-        success: true,
-        count: assignments.length,
-
-        assignments,
-
-        products: assignments,
-
-        data: assignments,
-      });
-    } catch (error) {
-      console.error(
-        "ADMIN PRODUCT ASSIGNMENTS ERROR:",
-        error
-      );
-
-      return res.status(500).json({
-        success: false,
-        message: "Could not fetch product assignments",
-        error: error.message,
-      });
-    }
-  }
-);
-
-// ======================================================
-// POST PRODUCT ASSIGNMENT
-// POST /admin/product-assignments
-//
-// BODY:
-// {
-//   seller_id: 12,
-//   product_id: 25,
-//   wholesale_price: 500,
-//   selling_price: 650,
-//   quantity: 10
-// }
-// ======================================================
-
-router.post(
-  "/product-assignments",
-  verifyAdmin,
-
-  async (req, res) => {
-    let connection;
-
-    try {
-      const sellerId = Number(
-        req.body?.seller_id
-      );
-
-      const productId = Number(
-        req.body?.product_id
-      );
-
-      const wholesalePrice = Number(
-        req.body?.wholesale_price
-      );
-
-      const sellingPrice = Number(
-        req.body?.selling_price
-      );
-
-      const quantity = Number(
-        req.body?.quantity
-      );
-
-      // -----------------------------------------------
-      // VALIDATE SELLER AND PRODUCT IDS
-      // -----------------------------------------------
-
-      if (
-        !Number.isInteger(sellerId) ||
-        sellerId <= 0 ||
-        !Number.isInteger(productId) ||
-        productId <= 0
-      ) {
-        return res.status(400).json({
-          success: false,
-          message: "Valid seller ID and product ID are required",
-        });
-      }
-
-      // -----------------------------------------------
-      // VALIDATE PRICES
-      // -----------------------------------------------
-
-      if (
-        !Number.isFinite(wholesalePrice) ||
-        wholesalePrice < 0 ||
-        !Number.isFinite(sellingPrice) ||
-        sellingPrice <= 0 ||
-        wholesalePrice > sellingPrice
-      ) {
-        return res.status(400).json({
-          success: false,
-          message:
-            "Enter valid wholesale and selling prices. Wholesale price cannot exceed selling price.",
-        });
-      }
-
-      // -----------------------------------------------
-      // VALIDATE QUANTITY
-      // -----------------------------------------------
-
-      if (
-        !Number.isInteger(quantity) ||
-        quantity < 0
-      ) {
-        return res.status(400).json({
-          success: false,
-          message:
-            "Quantity must be zero or a positive whole number",
-        });
-      }
-
-      // -----------------------------------------------
-      // DATABASE TRANSACTION
-      // -----------------------------------------------
-
-      connection = await pool.getConnection();
-
-      await connection.beginTransaction();
-
-      // -----------------------------------------------
-      // CHECK SELLER
-      // -----------------------------------------------
-
-      const [sellers] = await connection.query(
-        `SELECT id
-         FROM sellers
-         WHERE id = ?
-         LIMIT 1
-         FOR UPDATE`,
-        [sellerId]
-      );
-
-      if (!sellers.length) {
-        await connection.rollback();
-
-        return res.status(404).json({
-          success: false,
-          message: `Seller ID ${sellerId} not found`,
-        });
-      }
-
-      // -----------------------------------------------
-      // CHECK ACTIVE MASTER PRODUCT
-      // Actual table: products
-      // -----------------------------------------------
-
-      const [products] = await connection.query(
-        `SELECT
-           id,
-           product_name,
-           sku_code,
-           category_name,
-           subcategory_name,
-           price,
-           wholesale_price,
-           stock_quantity,
-           product_image,
-           product_images,
-           primary_image_index,
-           product_status
-
-         FROM products
-
-         WHERE id = ?
-           AND product_status = 'active'
-
-         LIMIT 1
-         FOR UPDATE`,
-        [productId]
-      );
-
-      if (!products.length) {
-        await connection.rollback();
-
-        return res.status(404).json({
-          success: false,
-          message:
-            `Active master product ID ${productId} not found. Products table mein product active hona chahiye.`,
-        });
-      }
-
-      const product = shapeAdminProduct(
-        products[0]
-      );
-
-      // -----------------------------------------------
-      // CHECK EXISTING ASSIGNMENT
-      // Same seller + same product:
-      // Update existing row instead of duplicate insert.
-      // -----------------------------------------------
-
-      const [existingRows] = await connection.query(
-        `SELECT id
-         FROM seller_product_assignments
-         WHERE seller_id = ?
-           AND product_id = ?
-         ORDER BY id DESC
-         LIMIT 1
-         FOR UPDATE`,
-        [sellerId, productId]
-      );
-
-      // -----------------------------------------------
-      // UPDATE EXISTING ASSIGNMENT
-      // -----------------------------------------------
-
-      if (existingRows.length) {
-        await connection.query(
-          `UPDATE seller_product_assignments
-
-           SET
-             product_name = ?,
-             sku = ?,
-             category_name = ?,
-             subcategory_name = ?,
-             product_image = ?,
-             wholesale_price = ?,
-             selling_price = ?,
-             quantity = ?,
-             status = 'active',
-             assigned_by = ?,
-             updated_at = CURRENT_TIMESTAMP
-
-           WHERE id = ?`,
-          [
-            product.product_name,
-            product.sku_code || null,
-            product.category_name || null,
-            product.subcategory_name || null,
-            product.product_image || null,
-            wholesalePrice,
-            sellingPrice,
-            quantity,
-            req.admin.id || null,
-            existingRows[0].id,
-          ]
-        );
-
-        await connection.commit();
-
-        return res.json({
-          success: true,
-
-          message:
-            "Existing seller product assignment updated successfully",
-
-          assignment_id: existingRows[0].id,
-
-          seller_id: sellerId,
-
-          product_id: productId,
-
-          updated: true,
-        });
-      }
-
-      // -----------------------------------------------
-      // INSERT NEW ASSIGNMENT
-      // -----------------------------------------------
-
-      const [insertResult] = await connection.query(
-        `INSERT INTO seller_product_assignments
-         (
-           seller_id,
-           product_id,
-           product_name,
-           sku,
-           category_name,
-           subcategory_name,
-           product_image,
-           wholesale_price,
-           selling_price,
-           quantity,
-           status,
-           assigned_by
-         )
-
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)`,
-        [
-          sellerId,
-          productId,
-          product.product_name,
-          product.sku_code || null,
-          product.category_name || null,
-          product.subcategory_name || null,
-          product.product_image || null,
-          wholesalePrice,
-          sellingPrice,
-          quantity,
-          req.admin.id || null,
-        ]
-      );
-
-      await connection.commit();
-
-      return res.status(201).json({
-        success: true,
-
-        message:
-          "Product assigned to seller successfully",
-
-        assignment_id: insertResult.insertId,
-
-        seller_id: sellerId,
-
-        product_id: productId,
-
-        updated: false,
-      });
-    } catch (error) {
-      if (connection) {
-        try {
-          await connection.rollback();
-        } catch (rollbackError) {
-          console.error(
-            "ASSIGNMENT ROLLBACK ERROR:",
-            rollbackError.message
-          );
-        }
-      }
-
-      console.error(
-        "ADMIN MANUAL PRODUCT ASSIGNMENT ERROR:",
-        error
-      );
-
-      return res.status(500).json({
-        success: false,
-        message: "Could not assign product to seller",
-        error: error.message,
-      });
-    } finally {
-      if (connection) {
-        connection.release();
-      }
-    }
-  }
-);
-
-// ======================================================
-// EXPORT ROUTER
-// ======================================================
-
 module.exports = router;
