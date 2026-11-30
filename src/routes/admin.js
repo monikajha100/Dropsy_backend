@@ -1701,4 +1701,27 @@ router.patch(
     }
   })
 );
+// GET PRODUCT ASSIGNMENTS
+router.get("/product-assignments", verifyAdmin, async (req, res) => {
+  try {
+    const [assignments] = await pool.query(`
+      SELECT *
+      FROM seller_product_assignments
+      ORDER BY id DESC
+    `);
+
+    return res.status(200).json({
+      success: true,
+      count: assignments.length,
+      assignments,
+    });
+  } catch (error) {
+    console.error("[GET PRODUCT ASSIGNMENTS]", error);
+
+    return res.status(500).json({
+      success: false,
+      message: error.message,
+    });
+  }
+});
 module.exports = router;
