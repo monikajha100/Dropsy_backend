@@ -1865,4 +1865,287 @@ router.get("/product-assignments", verifyAdmin, async (req, res) => {
     });
   }
 });
+// ======================================================
+// SELLER PRODUCT REQUESTS - ADMIN
+// GET   /api/admin/product-requests
+// PATCH /api/admin/product-requests/:id/approve
+// PATCH /api/admin/product-requests/:id/reject
+//
+// PASTE in src/routes/admin.js just above `module.exports = router;`
+// Table: seller_product_requests (see product_requests_table.sql)
+// ======================================================
+
+// GET all product requests
+router.get("/product-requests", verifyAdmin, async (req, res) => {
+  try {
+    const [requests] = await pool.query(`
+      SELECT
+        r.id,
+        r.seller_id,
+        r.product_id,
+        r.requested_quantity,
+        r.seller_message,
+        r.status,
+        r.admin_remarks,
+        r.created_at,
+        s.fullName,
+        s.email,
+        s.enrollmentNumber,
+        p.product_name,
+        p.sku AS sku_code,
+        p.category_name,
+        p.subcategory_name,
+        p.product_image,
+        p.wholesale_price,
+        p.selling_price
+      FROM seller_product_requests r
+      LEFT JOIN sellers s ON s.id = r.seller_id
+      LEFT JOIN dropshy_seller_products p ON p.id = r.product_id
+      ORDER BY r.id DESC
+    `);
+
+    return res.status(200).json({
+      success: true,
+      count: requests.length,
+      requests,
+    });
+  } catch (error) {
+    console.error("ADMIN PRODUCT REQUESTS FETCH ERROR:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Product requests fetch nahi ho payi.",
+      error: error.message,
+    });
+  }
+});
+
+// APPROVE request -> product seller ke assigned products mein add
+router.patch(
+  "/product-requests/:id/approve",
+  verifyAdmin,
+  async (req, res) => {
+    const requestId = Number(req.params.id);
+
+    if (!Number.isInteger(requestId) || requestId <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid request ID",
+      });
+    }
+
+    const connection = await pool.getConnection();
+
+    try {
+      await connection.beginTransaction();
+
+      const [rows] = await connection.query(
+        "SELECT * FROM seller_product_requests WHERE id = ? FOR UPDATE",
+        [requestId]
+      );
+      const request = rows[0];
+
+      if (!request) {
+        await connection.rollback();
+        return res.status(404).json({
+          success: false,
+          message: "Request not found",
+        });
+      }
+
+      if (String(request.status).toLowerCase() !== "pending") {
+        await connection.rollback();
+        return res.status(400).json({
+          success: false,
+          message: "Only pending requests can be approved",
+        });
+      }
+
+      const [products] = await connection.query(
+        `SELECT id, product_name, sku, category_name, subcategory_name,
+                product_image, wholesale_price, selling_price
+         FROM dropshy_seller_products
+         WHERE id = ?
+         LIMIT 1`,
+        [request.product_id]
+      );
+      const product = products[0];
+
+      if (!product) {
+        await connection.rollback();
+        return res.status(404).json({
+          success: false,
+          message: "Product not found",
+        });
+      }
+
+      await connection.query(
+        `INSERT INTO seller_product_assignments
+         (seller_id, product_id, product_name, sku, category_name,
+          subcategory_name, product_image, wholesale_price,
+          selling_price, quantity, status, source_request_id, assigned_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)`,
+        [
+          request.seller_id,
+          product.id,
+          product.product_name,
+          product.sku || null,
+          product.category_name || null,
+          product.subcategory_name || null,
+          product.product_image || null,
+          Number(product.wholesale_price || 0),
+          Number(product.selling_price || 0),
+          Number(request.requested_quantity || 0),
+          request.id,
+          req.admin.id || null,
+        ]
+      );
+
+      await connection.query(
+        `UPDATE seller_product_requests
+         SET status = 'approved',
+             admin_remarks = NULL,
+             reviewed_by = ?,
+             reviewed_at = NOW()
+         WHERE id = ?`,
+        [req.admin.id || null, requestId]
+      );
+
+      await connection.commit();
+
+      // Notification fail ho to bhi approve success rahe
+      try {
+        await pool.query(
+          `INSERT INTO notifications
+           (seller_id, title, message, notification_type,
+            reference_type, reference_id, is_read)
+           VALUES (?, ?, ?, 'product_request', 'product_request', ?, 0)`,
+          [
+            request.seller_id,
+            "Product Request Approved",
+            `Your request for "${product.product_name}" has been approved.`,
+            requestId,
+          ]
+        );
+      } catch (notificationError) {
+        console.error("PRODUCT REQUEST NOTIFICATION ERROR:", notificationError);
+      }
+
+      return res.status(200).json({
+        success: true,
+        message:
+          "Request approved. Product seller ke assigned products mein add ho gaya.",
+      });
+    } catch (error) {
+      await connection.rollback();
+      console.error("APPROVE PRODUCT REQUEST ERROR:", error);
+
+      return res.status(500).json({
+        success: false,
+        message: "Request approve nahi ho payi.",
+        error: error.message,
+      });
+    } finally {
+      connection.release();
+    }
+  }
+);
+
+// REJECT request
+router.patch(
+  "/product-requests/:id/reject",
+  verifyAdmin,
+  async (req, res) => {
+    try {
+      const requestId = Number(req.params.id);
+      const reason = String(
+        req.body?.admin_remarks || req.body?.reason || ""
+      ).trim();
+
+      if (!Number.isInteger(requestId) || requestId <= 0) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid request ID",
+        });
+      }
+
+      if (!reason) {
+        return res.status(400).json({
+          success: false,
+          message: "Rejection reason is required",
+        });
+      }
+
+      if (reason.length > 1000) {
+        return res.status(400).json({
+          success: false,
+          message: "Reason cannot exceed 1000 characters",
+        });
+      }
+
+      const [rows] = await pool.query(
+        `SELECT id, seller_id, status
+         FROM seller_product_requests
+         WHERE id = ?
+         LIMIT 1`,
+        [requestId]
+      );
+      const request = rows[0];
+
+      if (!request) {
+        return res.status(404).json({
+          success: false,
+          message: "Request not found",
+        });
+      }
+
+      if (String(request.status).toLowerCase() !== "pending") {
+        return res.status(400).json({
+          success: false,
+          message: "Only pending requests can be rejected",
+        });
+      }
+
+      await pool.query(
+        `UPDATE seller_product_requests
+         SET status = 'rejected',
+             admin_remarks = ?,
+             reviewed_by = ?,
+             reviewed_at = NOW()
+         WHERE id = ?`,
+        [reason, req.admin.id || null, requestId]
+      );
+
+      try {
+        await pool.query(
+          `INSERT INTO notifications
+           (seller_id, title, message, notification_type,
+            reference_type, reference_id, is_read)
+           VALUES (?, ?, ?, 'product_request', 'product_request', ?, 0)`,
+          [
+            request.seller_id,
+            "Product Request Rejected",
+            `Your product request was rejected: ${reason}`,
+            requestId,
+          ]
+        );
+      } catch (notificationError) {
+        console.error("PRODUCT REQUEST NOTIFICATION ERROR:", notificationError);
+      }
+
+      return res.status(200).json({
+        success: true,
+        message: "Product request rejected.",
+      });
+    } catch (error) {
+      console.error("REJECT PRODUCT REQUEST ERROR:", error);
+
+      return res.status(500).json({
+        success: false,
+        message: "Request reject nahi ho payi.",
+        error: error.message,
+      });
+    }
+  }
+);
 module.exports = router;
