@@ -1701,6 +1701,147 @@ router.patch(
     }
   })
 );
+
+
+// ======================================================
+// POST PRODUCT ASSIGNMENT
+// POST /api/admin/product-assignments
+// ======================================================
+
+router.post("/product-assignments", verifyAdmin, async (req, res) => {
+  try {
+    const body = req.body || {};
+
+    const sellerId = Number(body.seller_id || body.sellerId);
+    const productId = Number(body.product_id || body.productId);
+    const quantity = Number(body.quantity || body.stock_quantity || 0);
+
+    if (!Number.isInteger(sellerId) || sellerId <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: "Valid seller ID is required",
+      });
+    }
+
+    if (!Number.isInteger(productId) || productId <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: "Valid product ID is required",
+      });
+    }
+
+    if (!Number.isInteger(quantity) || quantity < 0) {
+      return res.status(400).json({
+        success: false,
+        message: "Valid quantity is required",
+      });
+    }
+
+    // Seller check
+    const [sellers] = await pool.query(
+      "SELECT id FROM sellers WHERE id = ? LIMIT 1",
+      [sellerId]
+    );
+
+    if (!sellers.length) {
+      return res.status(404).json({
+        success: false,
+        message: "Seller not found",
+      });
+    }
+
+    // Product check
+    const [products] = await pool.query(
+      `SELECT id, product_name, sku, category_name,
+              subcategory_name, product_image,
+              wholesale_price, selling_price
+       FROM dropshy_seller_products
+       WHERE id = ?
+       LIMIT 1`,
+      [productId]
+    );
+
+    if (!products.length) {
+      return res.status(404).json({
+        success: false,
+        message: "Product not found",
+      });
+    }
+
+    const product = products[0];
+
+    const wholesalePrice =
+      Number(body.wholesale_price ?? product.wholesale_price ?? 0);
+
+    const sellingPrice =
+      Number(body.selling_price ?? product.selling_price ?? 0);
+
+    if (
+      !Number.isFinite(wholesalePrice) ||
+      wholesalePrice < 0 ||
+      !Number.isFinite(sellingPrice) ||
+      sellingPrice < 0
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid product price",
+      });
+    }
+
+    const status = body.status === "inactive" ? "inactive" : "active";
+
+    const [result] = await pool.query(
+      `INSERT INTO seller_product_assignments
+      (
+        seller_id,
+        product_id,
+        product_name,
+        sku,
+        category_name,
+        subcategory_name,
+        product_image,
+        wholesale_price,
+        selling_price,
+        quantity,
+        status,
+        source_request_id,
+        assigned_by
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        sellerId,
+        productId,
+        product.product_name,
+        product.sku || null,
+        product.category_name || null,
+        product.subcategory_name || null,
+        product.product_image || null,
+        wholesalePrice,
+        sellingPrice,
+        quantity,
+        status,
+        body.source_request_id || null,
+        req.admin.id || null,
+      ]
+    );
+
+    return res.status(201).json({
+      success: true,
+      message: "Product assigned successfully",
+      assignment_id: result.insertId,
+    });
+
+  } catch (error) {
+    console.error("[POST PRODUCT ASSIGNMENT ERROR]", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Product assignment failed",
+      error: error.message,
+    });
+  }
+});
+
 // GET PRODUCT ASSIGNMENTS
 router.get("/product-assignments", verifyAdmin, async (req, res) => {
   try {
