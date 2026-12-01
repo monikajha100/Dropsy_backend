@@ -1164,18 +1164,8 @@ router.get("/assigned", authenticateSeller, async (req, res) => {
          a.status,
          a.source_request_id,
          a.created_at,
-         a.updated_at,
-
-         p.product_description,
-         p.product_images,
-         p.colors,
-         p.sizes,
-         p.sections,
-         p.brand_name,
-         p.stock_quantity AS master_stock
-
+         a.updated_at
        FROM seller_product_assignments a
-       LEFT JOIN products p ON p.id = a.product_id
        WHERE a.seller_id = ?
          AND a.status = 'active'
        ORDER BY a.id DESC`,
@@ -1185,15 +1175,14 @@ router.get("/assigned", authenticateSeller, async (req, res) => {
     return res.json({
       success: true,
       count: products.length,
-      products
+      products,
     });
-
   } catch (error) {
     console.error("Get assigned products error:", error);
 
     return res.status(500).json({
       success: false,
-      message: "Could not fetch assigned products"
+      message: "Could not fetch assigned products",
     });
   }
 });
