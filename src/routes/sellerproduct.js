@@ -1,4 +1,3 @@
-
 const express = require("express");
 const router = express.Router();
 const pool = require("./pool");
@@ -487,50 +486,6 @@ router.get("/summary", authenticateSeller, async (req, res) => {
     return res.status(500).json({
       success: false,
       message: "Could not fetch product summary",
-    });
-  }
-});
-
-// ======================================================
-// 4. GET ONE PRODUCT
-// GET /api/seller-products/:id
-// ======================================================
-
-router.get("/:id", authenticateSeller, async (req, res) => {
-  try {
-    if (!validId(req.params.id)) {
-      return res.status(400).json({
-        success: false,
-        message: "Invalid product ID",
-      });
-    }
-
-    const [products] = await pool.query(
-      `SELECT *
-       FROM ${TABLE}
-       WHERE id = ? AND seller_id = ?
-       LIMIT 1`,
-      [req.params.id, req.sellerId]
-    );
-
-    if (!products.length) {
-      return res.status(404).json({
-        success: false,
-        message: "Product not found",
-      });
-    }
-
-    return res.json({
-      success: true,
-      product: products[0],
-    });
-
-  } catch (error) {
-    console.error("Get single product error:", error);
-
-    return res.status(500).json({
-      success: false,
-      message: "Could not fetch product",
     });
   }
 });
@@ -1186,5 +1141,50 @@ router.get("/assigned", authenticateSeller, async (req, res) => {
     });
   }
 });
+// ======================================================
+// GET ONE PRODUCT
+// GET /api/seller-products/:id
+// NOTE: Ise /catalog, /requests, /assigned ke BAAD hi rakhna
+// ======================================================
+
+router.get("/:id", authenticateSeller, async (req, res) => {
+  try {
+    if (!validId(req.params.id)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid product ID",
+      });
+    }
+
+    const [products] = await pool.query(
+      `SELECT *
+       FROM ${TABLE}
+       WHERE id = ? AND seller_id = ?
+       LIMIT 1`,
+      [req.params.id, req.sellerId]
+    );
+
+    if (!products.length) {
+      return res.status(404).json({
+        success: false,
+        message: "Product not found",
+      });
+    }
+
+    return res.json({
+      success: true,
+      product: products[0],
+    });
+  } catch (error) {
+    console.error("Get single product error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Could not fetch product",
+    });
+  }
+});
+
+
 
 module.exports = router;
