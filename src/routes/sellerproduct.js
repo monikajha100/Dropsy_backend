@@ -1147,6 +1147,7 @@ router.get("/assigned", authenticateSeller, async (req, res) => {
 // NOTE: Ise /catalog, /requests, /assigned ke BAAD hi rakhna
 // ======================================================
 
+
 router.get("/:id", authenticateSeller, async (req, res) => {
   try {
     if (!validId(req.params.id)) {

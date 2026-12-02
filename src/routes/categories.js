@@ -3,31 +3,32 @@ const express = require("express");
 const router = express.Router();
 const pool = require("./pool");
 
-// ========================================
+// =====================================================
 // GET ALL CATEGORIES WITH SUBCATEGORIES
 // GET /api/categories
-// ========================================
+// =====================================================
+
 router.get("/", async (req, res) => {
   try {
     const [categories] = await pool.execute(`
       SELECT
-        c.id,
-        c.category_name,
-        c.category_status
-      FROM categories c
-      WHERE c.category_status = 'active'
-      ORDER BY c.id DESC
+        id,
+        category_name,
+        category_status
+      FROM categories
+      WHERE category_status = 'active'
+      ORDER BY id DESC
     `);
 
     const [subcategories] = await pool.execute(`
       SELECT
-        s.id,
-        s.category_id,
-        s.subcategory_name,
-        s.subcategory_status
-      FROM subcategories s
-      WHERE s.subcategory_status = 'active'
-      ORDER BY s.id DESC
+        id,
+        category_id,
+        subcategory_name,
+        subcategory_status
+      FROM subcategories
+      WHERE subcategory_status = 'active'
+      ORDER BY id DESC
     `);
 
     const formattedCategories = categories.map((category) => ({
@@ -52,27 +53,30 @@ router.get("/", async (req, res) => {
   }
 });
 
-// ========================================
+// =====================================================
 // ADD CATEGORY
 // POST /api/categories
-// Body: { category_name }
-// ========================================
+// =====================================================
+
 router.post("/", async (req, res) => {
   try {
     const categoryName = String(
       req.body.category_name || ""
     ).trim();
 
-    if (!categoryName) {
+    if (categoryName.length < 2) {
       return res.status(400).json({
         success: false,
-        message: "Category name required hai.",
+        message: "Category name minimum 2 characters ka hona chahiye.",
       });
     }
 
+    // Check active category
     const [existing] = await pool.execute(
-      `SELECT id FROM categories
-       WHERE LOWER(category_name) = LOWER(?)
+      `SELECT id
+       FROM categories
+       WHERE LOWER(TRIM(category_name)) = LOWER(TRIM(?))
+       AND category_status = 'active'
        LIMIT 1`,
       [categoryName]
     );
@@ -84,8 +88,42 @@ router.post("/", async (req, res) => {
       });
     }
 
+    // Check old inactive category
+    const [inactive] = await pool.execute(
+      `SELECT id
+       FROM categories
+       WHERE LOWER(TRIM(category_name)) = LOWER(TRIM(?))
+       AND category_status != 'active'
+       ORDER BY id DESC
+       LIMIT 1`,
+      [categoryName]
+    );
+
+    // Reactivate legacy inactive record
+    if (inactive.length > 0) {
+      const categoryId = inactive[0].id;
+
+      await pool.execute(
+        `UPDATE categories
+         SET category_status = 'active'
+         WHERE id = ?`,
+        [categoryId]
+      );
+
+      return res.status(200).json({
+        success: true,
+        message: "Category successfully restored.",
+        category: {
+          id: categoryId,
+          category_name: categoryName,
+        },
+      });
+    }
+
+    // Insert new category
     const [result] = await pool.execute(
-      `INSERT INTO categories (category_name, category_status)
+      `INSERT INTO categories
+       (category_name, category_status)
        VALUES (?, 'active')`,
       [categoryName]
     );
@@ -109,14 +147,15 @@ router.post("/", async (req, res) => {
   }
 });
 
-// ========================================
+// =====================================================
 // ADD SUBCATEGORY
 // POST /api/categories/subcategory
-// Body: { category_id, subcategory_name }
-// ========================================
+// =====================================================
+
 router.post("/subcategory", async (req, res) => {
   try {
     const categoryId = Number(req.body.category_id);
+
     const subcategoryName = String(
       req.body.subcategory_name || ""
     ).trim();
@@ -128,16 +167,18 @@ router.post("/subcategory", async (req, res) => {
       });
     }
 
-    if (!subcategoryName) {
+    if (subcategoryName.length < 2) {
       return res.status(400).json({
         success: false,
-        message: "Subcategory name required hai.",
+        message: "Subcategory name minimum 2 characters ka hona chahiye.",
       });
     }
 
     const [category] = await pool.execute(
-      `SELECT id FROM categories
-       WHERE id = ? AND category_status = 'active'
+      `SELECT id
+       FROM categories
+       WHERE id = ?
+       AND category_status = 'active'
        LIMIT 1`,
       [categoryId]
     );
@@ -149,10 +190,13 @@ router.post("/subcategory", async (req, res) => {
       });
     }
 
+    // Check active duplicate
     const [existing] = await pool.execute(
-      `SELECT id FROM subcategories
+      `SELECT id
+       FROM subcategories
        WHERE category_id = ?
-       AND LOWER(subcategory_name) = LOWER(?)
+       AND LOWER(TRIM(subcategory_name)) = LOWER(TRIM(?))
+       AND subcategory_status = 'active'
        LIMIT 1`,
       [categoryId, subcategoryName]
     );
@@ -161,6 +205,39 @@ router.post("/subcategory", async (req, res) => {
       return res.status(409).json({
         success: false,
         message: "Ye subcategory pehle se available hai.",
+      });
+    }
+
+    // Check legacy inactive subcategory
+    const [inactive] = await pool.execute(
+      `SELECT id
+       FROM subcategories
+       WHERE category_id = ?
+       AND LOWER(TRIM(subcategory_name)) = LOWER(TRIM(?))
+       AND subcategory_status != 'active'
+       ORDER BY id DESC
+       LIMIT 1`,
+      [categoryId, subcategoryName]
+    );
+
+    if (inactive.length > 0) {
+      const subcategoryId = inactive[0].id;
+
+      await pool.execute(
+        `UPDATE subcategories
+         SET subcategory_status = 'active'
+         WHERE id = ?`,
+        [subcategoryId]
+      );
+
+      return res.status(200).json({
+        success: true,
+        message: "Subcategory successfully restored.",
+        subcategory: {
+          id: subcategoryId,
+          category_id: categoryId,
+          subcategory_name: subcategoryName,
+        },
       });
     }
 
@@ -191,11 +268,18 @@ router.post("/subcategory", async (req, res) => {
   }
 });
 
-// ========================================
-// DELETE CATEGORY (SOFT DELETE)
+// =====================================================
+// PERMANENT DELETE CATEGORY
 // DELETE /api/categories/:id
-// ========================================
+//
+// First delete its subcategories,
+// then delete the category.
+// Both operations use one transaction.
+// =====================================================
+
 router.delete("/:id", async (req, res) => {
+  let connection;
+
   try {
     const categoryId = Number(req.params.id);
 
@@ -206,39 +290,77 @@ router.delete("/:id", async (req, res) => {
       });
     }
 
-    const [result] = await pool.execute(
-      `UPDATE categories
-       SET category_status = 'inactive'
-       WHERE id = ? AND category_status = 'active'`,
+    connection = await pool.getConnection();
+
+    await connection.beginTransaction();
+
+    const [category] = await connection.execute(
+      `SELECT id, category_name
+       FROM categories
+       WHERE id = ?
+       LIMIT 1`,
+      [categoryId]
+    );
+
+    if (category.length === 0) {
+      await connection.rollback();
+
+      return res.status(404).json({
+        success: false,
+        message: "Category not found.",
+      });
+    }
+
+    // Permanently delete all subcategories
+    await connection.execute(
+      `DELETE FROM subcategories
+       WHERE category_id = ?`,
+      [categoryId]
+    );
+
+    // Permanently delete category
+    const [result] = await connection.execute(
+      `DELETE FROM categories
+       WHERE id = ?`,
       [categoryId]
     );
 
     if (result.affectedRows === 0) {
-      return res.status(404).json({
-        success: false,
-        message: "Category not found or already deleted.",
-      });
+      throw new Error("Category delete nahi hui.");
     }
+
+    await connection.commit();
 
     return res.json({
       success: true,
-      message: "Category deleted successfully.",
+      message: "Category and its subcategories permanently deleted.",
+      deleted_category_id: categoryId,
     });
   } catch (error) {
-    console.error("Delete category error:", error);
+    if (connection) {
+      await connection.rollback();
+    }
+
+    console.error("Permanent category delete error:", error);
 
     return res.status(500).json({
       success: false,
-      message: "Category delete nahi hui.",
+      message:
+        "Category delete nahi hui. Ho sakta hai category kisi product ya doosre record se linked ho.",
       error: error.message,
     });
+  } finally {
+    if (connection) {
+      connection.release();
+    }
   }
 });
 
-// ========================================
-// DELETE SUBCATEGORY (SOFT DELETE)
+// =====================================================
+// PERMANENT DELETE SUBCATEGORY
 // DELETE /api/categories/subcategory/:id
-// ========================================
+// =====================================================
+
 router.delete("/subcategory/:id", async (req, res) => {
   try {
     const subcategoryId = Number(req.params.id);
@@ -251,29 +373,30 @@ router.delete("/subcategory/:id", async (req, res) => {
     }
 
     const [result] = await pool.execute(
-      `UPDATE subcategories
-       SET subcategory_status = 'inactive'
-       WHERE id = ? AND subcategory_status = 'active'`,
+      `DELETE FROM subcategories
+       WHERE id = ?`,
       [subcategoryId]
     );
 
     if (result.affectedRows === 0) {
       return res.status(404).json({
         success: false,
-        message: "Subcategory not found or already deleted.",
+        message: "Subcategory not found.",
       });
     }
 
     return res.json({
       success: true,
-      message: "Subcategory deleted successfully.",
+      message: "Subcategory permanently deleted.",
+      deleted_subcategory_id: subcategoryId,
     });
   } catch (error) {
-    console.error("Delete subcategory error:", error);
+    console.error("Permanent subcategory delete error:", error);
 
     return res.status(500).json({
       success: false,
-      message: "Subcategory delete nahi hui.",
+      message:
+        "Subcategory delete nahi hui. Ho sakta hai ye kisi product se linked ho.",
       error: error.message,
     });
   }
