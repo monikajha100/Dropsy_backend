@@ -1,3 +1,4 @@
+
 const express = require("express");
 const router = express.Router();
 const pool = require("./pool");
@@ -278,13 +279,17 @@ function validateProduct(data) {
     return "Stock must be a non-negative whole number";
   }
 
-  if (data.category_id !== null &&
-      (!Number.isInteger(data.category_id) || data.category_id <= 0)) {
+  if (
+    data.category_id !== null &&
+    (!Number.isInteger(data.category_id) || data.category_id <= 0)
+  ) {
     return "Invalid category ID";
   }
 
-  if (data.subcategory_id !== null &&
-      (!Number.isInteger(data.subcategory_id) || data.subcategory_id <= 0)) {
+  if (
+    data.subcategory_id !== null &&
+    (!Number.isInteger(data.subcategory_id) || data.subcategory_id <= 0)
+  ) {
     return "Invalid subcategory ID";
   }
 
@@ -743,6 +748,7 @@ router.delete("/:id", authenticateSeller, async (req, res) => {
     });
   }
 });
+
 // ======================================================
 // INVOICE PDF
 // GET /api/seller-products/:id/invoice
@@ -751,16 +757,25 @@ router.delete("/:id", authenticateSeller, async (req, res) => {
 router.get("/:id/invoice", authenticateSeller, async (req, res) => {
   try {
     if (!validId(req.params.id)) {
-      return res.status(400).json({ success: false, message: "Invalid product ID" });
+      return res.status(400).json({
+        success: false,
+        message: "Invalid product ID",
+      });
     }
 
     const [rows] = await pool.query(
-      `SELECT * FROM ${TABLE} WHERE id = ? AND seller_id = ? LIMIT 1`,
+      `SELECT *
+       FROM ${TABLE}
+       WHERE id = ? AND seller_id = ?
+       LIMIT 1`,
       [req.params.id, req.sellerId]
     );
 
     if (!rows.length) {
-      return res.status(404).json({ success: false, message: "Product not found" });
+      return res.status(404).json({
+        success: false,
+        message: "Product not found",
+      });
     }
 
     const p = rows[0];
@@ -778,10 +793,15 @@ router.get("/:id/invoice", authenticateSeller, async (req, res) => {
     const invoiceNo = `INV-${p.id}-${Date.now().toString().slice(-6)}`;
 
     res.setHeader("Content-Type", "application/pdf");
-    res.setHeader("Content-Disposition", `attachment; filename="${invoiceNo}.pdf"`);
+    res.setHeader(
+      "Content-Disposition",
+      `attachment; filename="${invoiceNo}.pdf"`
+    );
+
     doc.pipe(res);
 
-    const rs = (v) => "Rs. " + Number(v || 0).toLocaleString("en-IN");
+    const rs = (v) =>
+      "Rs. " + Number(v || 0).toLocaleString("en-IN");
 
     doc.fontSize(22).text("DROPSHY", { align: "left" });
     doc.fontSize(10).fillColor("#667085").text("Product Invoice");
@@ -797,7 +817,9 @@ router.get("/:id/invoice", authenticateSeller, async (req, res) => {
     doc.moveDown(0.5).fontSize(11);
     doc.text(`Name: ${p.product_name}`);
     doc.text(`SKU: ${p.sku}`);
-    doc.text(`Category: ${p.category_name}${p.subcategory_name ? " / " + p.subcategory_name : ""}`);
+    doc.text(
+      `Category: ${p.category_name}${p.subcategory_name ? " / " + p.subcategory_name : ""}`
+    );
     doc.text(`Stock: ${p.stock_quantity}`);
     doc.moveDown();
 
@@ -808,10 +830,15 @@ router.get("/:id/invoice", authenticateSeller, async (req, res) => {
     doc.text(`Selling Price: ${rs(p.selling_price)}`);
 
     doc.end();
+
   } catch (error) {
     console.error("Invoice error:", error);
+
     if (!res.headersSent) {
-      return res.status(500).json({ success: false, message: "Invoice generation failed" });
+      return res.status(500).json({
+        success: false,
+        message: "Invoice generation failed",
+      });
     }
   }
 });
@@ -935,9 +962,10 @@ router.get("/catalog", authenticateSeller, async (req, res) => {
   }
 });
 
-
+// ======================================================
 // 2. REQUEST MASTER PRODUCT
 // POST /api/seller-products/requests
+// ======================================================
 
 router.post("/requests", authenticateSeller, async (req, res) => {
   try {
@@ -1049,9 +1077,10 @@ router.post("/requests", authenticateSeller, async (req, res) => {
   }
 });
 
-
+// ======================================================
 // 3. GET SELLER'S PRODUCT REQUESTS
 // GET /api/seller-products/requests
+// ======================================================
 
 router.get("/requests", authenticateSeller, async (req, res) => {
   try {
@@ -1097,9 +1126,10 @@ router.get("/requests", authenticateSeller, async (req, res) => {
   }
 });
 
-
+// ======================================================
 // 4. GET ADMIN-ASSIGNED PRODUCTS
 // GET /api/seller-products/assigned
+// ======================================================
 
 router.get("/assigned", authenticateSeller, async (req, res) => {
   try {
@@ -1132,6 +1162,7 @@ router.get("/assigned", authenticateSeller, async (req, res) => {
       count: products.length,
       products,
     });
+
   } catch (error) {
     console.error("Get assigned products error:", error);
 
@@ -1141,12 +1172,325 @@ router.get("/assigned", authenticateSeller, async (req, res) => {
     });
   }
 });
+
 // ======================================================
-// GET ONE PRODUCT
-// GET /api/seller-products/:id
-// NOTE: Ise /catalog, /requests, /assigned ke BAAD hi rakhna
+// 5. PURCHASE ASSIGNED PRODUCT USING WALLET
+// POST /api/seller-products/purchase-with-wallet
+//
+// Body:
+// {
+//   "assignment_id": 10,
+//   "quantity": 2
+// }
+//
+// Wallet debit + assignment quantity update + transaction
+// entry are handled in one database transaction.
+//
+// ======================================================
+// 5. PURCHASE ASSIGNED PRODUCT USING WALLET
+// POST /api/seller-products/purchase-with-wallet
 // ======================================================
 
+router.post(
+  "/purchase-with-wallet",
+  authenticateSeller,
+  async (req, res) => {
+    let connection;
+    let transactionStarted = false;
+
+    try {
+      const assignmentId = req.body.assignment_id;
+      const purchaseQuantity = Number(req.body.quantity || 1);
+
+      if (!validId(assignmentId)) {
+        return res.status(400).json({
+          success: false,
+          message: "Valid assignment ID is required",
+        });
+      }
+
+      if (
+        !Number.isSafeInteger(purchaseQuantity) ||
+        purchaseQuantity <= 0
+      ) {
+        return res.status(400).json({
+          success: false,
+          message: "Enter valid purchase quantity",
+        });
+      }
+
+      connection = await pool.getConnection();
+
+      await connection.beginTransaction();
+      transactionStarted = true;
+
+      // 1. Check assigned product
+      const [assignments] = await connection.query(
+        `SELECT
+           id,
+           seller_id,
+           product_id,
+           product_name,
+           sku,
+           wholesale_price,
+           quantity,
+           status
+         FROM seller_product_assignments
+         WHERE id = ?
+           AND seller_id = ?
+         LIMIT 1
+         FOR UPDATE`,
+        [assignmentId, req.sellerId]
+      );
+
+      if (!assignments.length) {
+        const error = new Error("Assigned product not found");
+        error.statusCode = 404;
+        throw error;
+      }
+
+      const product = assignments[0];
+
+      if (product.status !== "active") {
+        const error = new Error("Product is not active");
+        error.statusCode = 400;
+        throw error;
+      }
+
+      const availableQuantity = Number(product.quantity);
+      const unitPricePaise = Math.round(
+        Number(product.wholesale_price) * 100
+      );
+
+      if (
+        !Number.isSafeInteger(availableQuantity) ||
+        availableQuantity < 0 ||
+        !Number.isSafeInteger(unitPricePaise) ||
+        unitPricePaise <= 0
+      ) {
+        throw new Error("Invalid product price or quantity");
+      }
+
+      if (purchaseQuantity > availableQuantity) {
+        const error = new Error(
+          "Insufficient assigned product quantity"
+        );
+        error.statusCode = 400;
+        throw error;
+      }
+
+      // 2. Calculate total amount
+      const totalAmountPaise =
+        unitPricePaise * purchaseQuantity;
+
+      if (!Number.isSafeInteger(totalAmountPaise)) {
+        throw new Error("Invalid purchase amount");
+      }
+
+      const totalAmount =
+        (totalAmountPaise / 100).toFixed(2);
+
+      // 3. Lock wallet
+      const [wallets] = await connection.query(
+        `SELECT id, balance, currency, status
+         FROM seller_wallet
+         WHERE seller_id = ?
+         LIMIT 1
+         FOR UPDATE`,
+        [req.sellerId]
+      );
+
+      if (!wallets.length) {
+        const error = new Error("Wallet not found");
+        error.statusCode = 404;
+        throw error;
+      }
+
+      const wallet = wallets[0];
+
+      if (wallet.status !== "active") {
+        const error = new Error("Wallet is blocked");
+        error.statusCode = 400;
+        throw error;
+      }
+
+      if (String(wallet.currency).toUpperCase() !== "INR") {
+        const error = new Error("Invalid wallet currency");
+        error.statusCode = 400;
+        throw error;
+      }
+
+      const balancePaise = Math.round(
+        Number(wallet.balance) * 100
+      );
+
+      if (
+        !Number.isSafeInteger(balancePaise) ||
+        balancePaise < 0
+      ) {
+        throw new Error("Invalid wallet balance");
+      }
+
+      // 4. Check sufficient balance
+      if (balancePaise < totalAmountPaise) {
+        const error = new Error("Insufficient wallet balance");
+        error.statusCode = 400;
+        error.required_amount = totalAmount;
+        error.wallet_balance =
+          (balancePaise / 100).toFixed(2);
+        throw error;
+      }
+
+      const balanceBefore =
+        (balancePaise / 100).toFixed(2);
+
+      const balanceAfter =
+        ((balancePaise - totalAmountPaise) / 100).toFixed(2);
+
+      // 5. Deduct wallet amount
+      const [walletUpdate] = await connection.query(
+        `UPDATE seller_wallet
+         SET balance = ?
+         WHERE id = ?
+           AND seller_id = ?
+           AND status = 'active'
+           AND balance >= ?`,
+        [
+          balanceAfter,
+          wallet.id,
+          req.sellerId,
+          totalAmount,
+        ]
+      );
+
+      if (!walletUpdate.affectedRows) {
+        throw new Error("Wallet deduction failed");
+      }
+
+      // 6. Reduce assigned quantity
+      const [quantityUpdate] = await connection.query(
+        `UPDATE seller_product_assignments
+         SET quantity = quantity - ?,
+             updated_at = NOW()
+         WHERE id = ?
+           AND seller_id = ?
+           AND status = 'active'
+           AND quantity >= ?`,
+        [
+          purchaseQuantity,
+          assignmentId,
+          req.sellerId,
+          purchaseQuantity,
+        ]
+      );
+
+      if (!quantityUpdate.affectedRows) {
+        throw new Error("Product quantity update failed");
+      }
+
+      // 7. Save wallet transaction
+      const reason =
+        `Product purchase: ${product.product_name}` +
+        ` | SKU: ${product.sku || "N/A"}` +
+        ` | Quantity: ${purchaseQuantity}`;
+
+      const [transactionResult] = await connection.query(
+        `INSERT INTO seller_transactions
+        (
+          seller_id,
+          wallet_id,
+          transaction_type,
+          amount,
+          reason,
+          reference_type,
+          reference_id,
+          payment_id,
+          balance_before,
+          balance_after,
+          status,
+          created_at
+        )
+        VALUES (?, ?, 'debit', ?, ?, 'product_purchase',
+                ?, NULL, ?, ?, 'success', NOW())`,
+        [
+          req.sellerId,
+          wallet.id,
+          totalAmount,
+          reason,
+          assignmentId,
+          balanceBefore,
+          balanceAfter,
+        ]
+      );
+
+      // 8. Commit
+      await connection.commit();
+      transactionStarted = false;
+
+      return res.status(200).json({
+        success: true,
+        message: "Product purchased successfully",
+
+        purchase: {
+          transaction_id: transactionResult.insertId,
+          assignment_id: Number(assignmentId),
+          product_id: product.product_id,
+          product_name: product.product_name,
+          sku: product.sku,
+          quantity: purchaseQuantity,
+          unit_price: (unitPricePaise / 100).toFixed(2),
+          total_amount: totalAmount,
+          currency: "INR",
+        },
+
+        wallet: {
+          wallet_id: wallet.id,
+          balance_before: balanceBefore,
+          amount_deducted: totalAmount,
+          balance_after: balanceAfter,
+        },
+
+        remaining_quantity:
+          availableQuantity - purchaseQuantity,
+      });
+
+    } catch (error) {
+      if (connection && transactionStarted) {
+        try {
+          await connection.rollback();
+        } catch (rollbackError) {
+          console.error(
+            "Wallet rollback error:",
+            rollbackError
+          );
+        }
+      }
+
+      console.error(
+        "Product wallet purchase error:",
+        error
+      );
+
+      return res.status(error.statusCode || 500).json({
+        success: false,
+        message: error.message || "Product purchase failed",
+
+        ...(error.required_amount
+          ? { required_amount: error.required_amount }
+          : {}),
+
+        ...(error.wallet_balance
+          ? { wallet_balance: error.wallet_balance }
+          : {}),
+      });
+
+    } finally {
+      if (connection) {
+        connection.release();
+      }
+    }
+  }
+);
 
 router.get("/:id", authenticateSeller, async (req, res) => {
   try {
@@ -1176,6 +1520,7 @@ router.get("/:id", authenticateSeller, async (req, res) => {
       success: true,
       product: products[0],
     });
+
   } catch (error) {
     console.error("Get single product error:", error);
 
@@ -1185,7 +1530,5 @@ router.get("/:id", authenticateSeller, async (req, res) => {
     });
   }
 });
-
-
 
 module.exports = router;
