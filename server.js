@@ -245,7 +245,17 @@ const categoriesRouter = require("./src/routes/categories");
 
 // Plural API
 app.use("/api/categories", categoriesRouter);
+//const adminOrderRoutes = require("./src/routes/adminorder");
 
+// ======================================================
+// ADMIN ORDER
+// ======================================================
+
+const adminOrderRoutes = require("./src/routes/adminorder");
+
+app.use("/apiadminorder", adminOrderRoutes);
+
+console.log("[ADMIN ORDER API] /apiadminorder loaded");
 // Singular API - frontend compatibility
 app.use("/api/category", categoriesRouter);
 
