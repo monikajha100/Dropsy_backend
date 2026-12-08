@@ -254,6 +254,13 @@ app.use("/api/categories", categoriesRouter);
 const adminOrderRoutes = require("./src/routes/adminorder");
 
 app.use("/apiadminorder", adminOrderRoutes);
+// ======================================================
+// SHIPGLOBAL COURIER
+// ======================================================
+
+app.use("/api/shipglobal", require("./src/routes/shipglobal"));
+
+console.log("[SHIPGLOBAL API] /api/shipglobal loaded");
 
 console.log("[ADMIN ORDER API] /apiadminorder loaded");
 // Singular API - frontend compatibility
