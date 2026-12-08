@@ -759,4 +759,91 @@ router.post("/", sellerAuth, async (req, res) => {
   }
 });
 
+// ======================================================
+// UPDATE SELLER ORDER STATUS
+// PATCH /api/order/:id/status
+// ======================================================
+
+router.patch("/:id/status", sellerAuth, async (req, res) => {
+  try {
+    const sellerId = req.sellerId;
+    const orderId = Number(req.params.id);
+
+    const status = String(req.body?.status || "")
+      .trim()
+      .toLowerCase();
+
+    if (!Number.isInteger(orderId) || orderId <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid order ID",
+      });
+    }
+
+    if (!VALID_STATUSES.includes(status)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid order status",
+        allowed_statuses: VALID_STATUSES,
+      });
+    }
+
+    const [result] = await pool.query(
+      `UPDATE orders
+       SET status = ?
+       WHERE id = ?
+         AND seller_id = ?
+         AND is_archived = 0`,
+      [status, orderId, sellerId]
+    );
+
+    if (result.affectedRows === 0) {
+      const [rows] = await pool.query(
+        `SELECT id, status
+         FROM orders
+         WHERE id = ?
+           AND seller_id = ?
+           AND is_archived = 0
+         LIMIT 1`,
+        [orderId, sellerId]
+      );
+
+      if (!rows.length) {
+        return res.status(404).json({
+          success: false,
+          message: "Order not found",
+        });
+      }
+
+      return res.json({
+        success: true,
+        message: "Order status is already updated",
+        order: rows[0],
+      });
+    }
+
+    const [orders] = await pool.query(
+      `SELECT *
+       FROM orders
+       WHERE id = ?
+         AND seller_id = ?
+       LIMIT 1`,
+      [orderId, sellerId]
+    );
+
+    return res.json({
+      success: true,
+      message: "Order status updated successfully",
+      order: orders[0],
+    });
+  } catch (error) {
+    console.error("UPDATE ORDER STATUS ERROR:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Unable to update order status",
+    });
+  }
+});
+
 module.exports = router;
