@@ -850,6 +850,11 @@ router.get("/:id/invoice", authenticateSeller, async (req, res) => {
 // 1. GET MASTER PRODUCT CATALOG
 // GET /api/seller-products/catalog
 
+// ======================================================
+// GET ONLY ADMIN-ASSIGNED PRODUCTS
+// GET /api/seller-products/catalog
+// ======================================================
+
 router.get("/catalog", authenticateSeller, async (req, res) => {
   try {
     const search = String(req.query.search || "").trim();
@@ -857,71 +862,51 @@ router.get("/catalog", authenticateSeller, async (req, res) => {
 
     let sql = `
       SELECT
-        p.id,
-        p.product_name,
-        p.sku_code,
-        p.category_id,
-        p.category_name,
-        p.subcategory_id,
-        p.subcategory_name,
+        a.id AS assignment_id,
+        a.seller_id,
+        a.product_id,
+
+        a.product_name,
+        a.sku,
+        a.category_name,
+        a.subcategory_name,
+
+        COALESCE(a.product_image, p.product_image) AS product_image,
+        p.product_images,
         p.brand_name,
         p.product_description,
-        p.price,
-        p.wholesale_price,
-        p.stock_quantity,
-        p.product_image,
-        p.product_images,
         p.colors,
         p.sizes,
         p.sections,
-        p.product_status,
-        p.created_at,
 
-        CASE
-          WHEN EXISTS (
-            SELECT 1
-            FROM seller_product_assignments a
-            WHERE a.seller_id = ?
-              AND a.product_id = p.id
-              AND a.status = 'active'
-          ) THEN 'assigned'
+        a.wholesale_price,
+        a.selling_price,
+        a.quantity,
+        a.status,
+        a.source_request_id,
+        a.created_at,
+        a.updated_at,
 
-          WHEN EXISTS (
-            SELECT 1
-            FROM seller_product_requests r
-            WHERE r.seller_id = ?
-              AND r.product_id = p.id
-              AND r.status = 'pending'
-          ) THEN 'requested'
+        'assigned' AS seller_product_status
 
-          WHEN EXISTS (
-            SELECT 1
-            FROM seller_product_requests r
-            WHERE r.seller_id = ?
-              AND r.product_id = p.id
-              AND r.status = 'approved'
-          ) THEN 'approved'
+      FROM seller_product_assignments a
 
-          ELSE 'available'
-        END AS seller_product_status
+      LEFT JOIN products p
+        ON p.id = a.product_id
 
-      FROM products p
-      WHERE p.product_status = 'active'
+      WHERE a.seller_id = ?
+        AND a.status = 'active'
     `;
 
-    const params = [
-      req.sellerId,
-      req.sellerId,
-      req.sellerId
-    ];
+    const params = [req.sellerId];
 
     if (search) {
       sql += `
         AND (
-          p.product_name LIKE ?
-          OR p.sku_code LIKE ?
-          OR p.category_name LIKE ?
-          OR p.subcategory_name LIKE ?
+          a.product_name LIKE ?
+          OR a.sku LIKE ?
+          OR a.category_name LIKE ?
+          OR a.subcategory_name LIKE ?
           OR p.brand_name LIKE ?
         )
       `;
@@ -938,30 +923,29 @@ router.get("/catalog", authenticateSeller, async (req, res) => {
     }
 
     if (category) {
-      sql += ` AND p.category_name = ? `;
+      sql += ` AND a.category_name = ? `;
       params.push(category);
     }
 
-    sql += ` ORDER BY p.id DESC `;
+    sql += ` ORDER BY a.id DESC `;
 
     const [products] = await pool.query(sql, params);
 
     return res.json({
       success: true,
       count: products.length,
-      products
+      products,
     });
 
   } catch (error) {
-    console.error("Seller master catalog error:", error);
+    console.error("Seller assigned catalog error:", error);
 
     return res.status(500).json({
       success: false,
-      message: "Could not fetch master product catalog"
+      message: "Could not fetch assigned products",
     });
   }
 });
-
 // ======================================================
 // 2. REQUEST MASTER PRODUCT
 // POST /api/seller-products/requests
