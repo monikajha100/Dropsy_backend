@@ -4,6 +4,7 @@ require("dotenv").config();
 const express = require("express");
 const cors = require("cors");
 const path = require("path");
+const fs = require("fs");
 
 const app = express();
 
@@ -28,9 +29,18 @@ const corsOptions = {
     }
 
     console.error("[CORS BLOCKED]", origin);
-    return callback(new Error("Not allowed by CORS"));
+    return callback(null, false);
   },
-  methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+
+  methods: [
+    "GET",
+    "POST",
+    "PUT",
+    "PATCH",
+    "DELETE",
+    "OPTIONS",
+  ],
+
   allowedHeaders: [
     "Content-Type",
     "Authorization",
@@ -38,8 +48,10 @@ const corsOptions = {
     "X-Requested-With",
     "Origin",
   ],
+
   credentials: true,
   optionsSuccessStatus: 204,
+  maxAge: 86400,
 };
 
 app.use(cors(corsOptions));
@@ -58,6 +70,13 @@ app.use(express.urlencoded({ extended: true }));
 
 app.use((req, res, next) => {
   console.log(`[REQUEST] ${req.method} ${req.originalUrl}`);
+
+  console.log("[CORS DEBUG]", {
+    origin: req.headers.origin || "No Origin",
+    method: req.method,
+    path: req.originalUrl,
+  });
+
   next();
 });
 
@@ -65,15 +84,14 @@ app.use((req, res, next) => {
 // STATIC UPLOADS
 // ======================================================
 
-// ======================================================
-// STATIC UPLOADS - PRODUCT IMAGES
-// ======================================================
-
 const UPLOADS_DIR = path.resolve(
   process.env.UPLOADS_DIR || path.join(__dirname, "uploads")
 );
 
-const PRODUCTS_UPLOAD_DIR = path.join(UPLOADS_DIR, "products");
+const PRODUCTS_UPLOAD_DIR = path.join(
+  UPLOADS_DIR,
+  "products"
+);
 
 console.log("[UPLOAD CONFIG]", {
   uploadsDirectory: UPLOADS_DIR,
@@ -90,7 +108,6 @@ app.use(
     maxAge: "1d",
   })
 );
-
 
 // ======================================================
 // BANNER
@@ -143,7 +160,6 @@ const adminRoutes = adminRouter.stack
 
 console.log("[ADMIN ROUTES LOADED]", adminRoutes);
 
-// Check master products GET route
 const masterProductRoute = adminRoutes.filter(
   (route) =>
     route.path === "/master-products" &&
@@ -155,7 +171,6 @@ console.log(
   masterProductRoute.length > 0 ? "FOUND" : "NOT FOUND"
 );
 
-// Check product assignments GET route
 const assignmentGetRoute = adminRoutes.filter(
   (route) =>
     route.path === "/product-assignments" &&
@@ -167,7 +182,6 @@ console.log(
   assignmentGetRoute.length > 0 ? "FOUND" : "NOT FOUND"
 );
 
-// Check product assignments POST route
 const assignmentPostRoute = adminRoutes.filter(
   (route) =>
     route.path === "/product-assignments" &&
@@ -179,14 +193,12 @@ console.log(
   assignmentPostRoute.length > 0 ? "FOUND" : "NOT FOUND"
 );
 
-// Check seller product requests
 const productRequestRoute = adminRoutes.filter(
   (route) => String(route.path).includes("product-requests")
 );
 
 console.log("[SELLER PRODUCT REQUEST ROUTES]", productRequestRoute);
 
-// Check call support routes
 console.log(
   "[ADMIN CALL SUPPORT ROUTES]",
   adminRoutes.filter((route) =>
@@ -194,7 +206,6 @@ console.log(
   )
 );
 
-// Mount admin router
 app.use("/admin", adminRouter);
 app.use("/api/admin", adminRouter);
 
@@ -262,20 +273,12 @@ app.use("/api/gst-ledger", require("./src/routes/gstLedger"));
 // CATEGORIES
 // ======================================================
 
-// ======================================================
-// CATEGORIES
-// ======================================================
-
 const categoriesRouter = require("./src/routes/categories");
 
-// Plural API
 app.use("/api/categories", categoriesRouter);
-//const adminOrderRoutes = require("./src/routes/adminorder");
-// Serve uploaded product images
-app.use(
-  "/uploads",
-  express.static(path.join(__dirname, "uploads"))
-);
+app.use("/api/category", categoriesRouter);
+
+console.log("[CATEGORIES API] /api/categories and /api/category loaded");
 
 // ======================================================
 // ADMIN ORDER
@@ -284,23 +287,17 @@ app.use(
 const adminOrderRoutes = require("./src/routes/adminorder");
 
 app.use("/apiadminorder", adminOrderRoutes);
+
+console.log("[ADMIN ORDER API] /apiadminorder loaded");
+
 // ======================================================
-// SHIPGLOBAL COURIER
+// SHIPGLOBAL
 // ======================================================
 
 app.use("/api/shipglobal", require("./src/routes/shipglobal"));
 
 console.log("[SHIPGLOBAL API] /api/shipglobal loaded");
 
-console.log("[ADMIN ORDER API] /apiadminorder loaded");
-// Singular API - frontend compatibility
-app.use("/api/category", categoriesRouter);
-// Serve uploaded product images
-app.use(
-  "/uploads",
-  express.static(path.join(__dirname, "uploads"))
-);
-console.log("[CATEGORIES API] /api/categories and /api/category loaded");
 // ======================================================
 // SUPPORT TICKETS
 // ======================================================
@@ -387,11 +384,9 @@ app.listen(PORT, "0.0.0.0", () => {
   console.log("--------------------------------------");
   console.log("DROPSHY BACKEND STARTED SUCCESSFULLY");
   console.log(`PORT: ${PORT}`);
+  console.log(`UPLOADS: ${UPLOADS_DIR}`);
   console.log("ADMIN API: /admin and /api/admin");
-  console.log("MASTER PRODUCTS API: /api/admin/master-products");
-  console.log("PRODUCT ASSIGNMENT API: /api/admin/product-assignments");
   console.log("SELLER API: /api/sellers");
-  console.log("KYC API: /api/kyc");
   console.log("WALLET API: /api/wallet");
   console.log("PAYMENT API: /api/payment");
   console.log("GST LEDGER API: /api/gst-ledger");
