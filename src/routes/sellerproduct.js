@@ -871,8 +871,8 @@ router.get("/catalog", authenticateSeller, async (req, res) => {
         a.category_name,
         a.subcategory_name,
 
-        COALESCE(a.product_image, p.product_image) AS product_image,
-        p.product_images,
+        COALESCE(NULLIF(a.product_image, ''), p.product_image) AS product_image,
+p.product_images,
         p.brand_name,
         p.product_description,
         p.colors,
