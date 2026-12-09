@@ -65,7 +65,32 @@ app.use((req, res, next) => {
 // STATIC UPLOADS
 // ======================================================
 
-app.use("/uploads", express.static(path.join(__dirname, "uploads")));
+// ======================================================
+// STATIC UPLOADS - PRODUCT IMAGES
+// ======================================================
+
+const UPLOADS_DIR = path.resolve(
+  process.env.UPLOADS_DIR || path.join(__dirname, "uploads")
+);
+
+const PRODUCTS_UPLOAD_DIR = path.join(UPLOADS_DIR, "products");
+
+console.log("[UPLOAD CONFIG]", {
+  uploadsDirectory: UPLOADS_DIR,
+  productsDirectory: PRODUCTS_UPLOAD_DIR,
+  uploadsExists: fs.existsSync(UPLOADS_DIR),
+  productsExists: fs.existsSync(PRODUCTS_UPLOAD_DIR),
+});
+
+app.use(
+  "/uploads",
+  express.static(UPLOADS_DIR, {
+    index: false,
+    fallthrough: true,
+    maxAge: "1d",
+  })
+);
+
 
 // ======================================================
 // BANNER
@@ -246,6 +271,11 @@ const categoriesRouter = require("./src/routes/categories");
 // Plural API
 app.use("/api/categories", categoriesRouter);
 //const adminOrderRoutes = require("./src/routes/adminorder");
+// Serve uploaded product images
+app.use(
+  "/uploads",
+  express.static(path.join(__dirname, "uploads"))
+);
 
 // ======================================================
 // ADMIN ORDER
