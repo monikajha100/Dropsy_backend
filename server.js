@@ -265,7 +265,11 @@ console.log("[SHIPGLOBAL API] /api/shipglobal loaded");
 console.log("[ADMIN ORDER API] /apiadminorder loaded");
 // Singular API - frontend compatibility
 app.use("/api/category", categoriesRouter);
-
+// Serve uploaded product images
+app.use(
+  "/uploads",
+  express.static(path.join(__dirname, "uploads"))
+);
 console.log("[CATEGORIES API] /api/categories and /api/category loaded");
 // ======================================================
 // SUPPORT TICKETS
