@@ -545,13 +545,22 @@ router.put("/profile", authenticateSeller, async (req, res) => {
 // GET /api/sellers/kyc
 // ======================================================
 
+
+
 router.get("/kyc", authenticateSeller, async (req, res) => {
   try {
     const [documents] = await pool.query(
       `SELECT
-        id, document_type, document_number_masked,
-        original_filename, mime_type, document_status,
-        rejection_reason, reviewed_at, created_at, updated_at
+        id,
+        document_type,
+        document_number_masked,
+        original_filename,
+        mime_type,
+        document_status,
+        rejection_reason,
+        reviewed_at,
+        created_at,
+        updated_at
        FROM seller_kyc_documents
        WHERE seller_id = ?
        ORDER BY id DESC`,
@@ -570,6 +579,60 @@ router.get("/kyc", authenticateSeller, async (req, res) => {
       success: false,
       status: false,
       message: "Unable to fetch KYC documents.",
+    });
+  }
+});
+
+
+router.get("/kyc/file/:docId", authenticateSeller, async (req, res) => {
+  try {
+    const docId = Number(req.params.docId);
+
+    if (!Number.isInteger(docId) || docId <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid document ID.",
+      });
+    }
+
+    const [rows] = await pool.query(
+      `SELECT storage_path, mime_type, original_filename
+       FROM seller_kyc_documents
+       WHERE id = ? AND seller_id = ?
+       LIMIT 1`,
+      [docId, req.sellerId]
+    );
+
+    if (!rows.length) {
+      return res.status(404).json({
+        success: false,
+        message: "Document not found.",
+      });
+    }
+
+    const filename = path.basename(rows[0].storage_path || "");
+    const filePath = path.join(UPLOAD_DIR, filename);
+
+    if (!filename || !fs.existsSync(filePath)) {
+      return res.status(404).json({
+        success: false,
+        message: "File is missing on the server.",
+      });
+    }
+
+    res.setHeader("Cache-Control", "private, no-store");
+
+    if (rows[0].mime_type) {
+      res.type(rows[0].mime_type);
+    }
+
+    return res.sendFile(filePath);
+  } catch (error) {
+    console.error("SELLER KYC FILE ERROR:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Unable to open KYC document.",
     });
   }
 });
@@ -633,32 +696,97 @@ router.post(
         ? `****${rawNumber.slice(-4)}`
         : null;
 
-      await pool.query(
-        `INSERT INTO seller_kyc_documents (
-          seller_id,
-          document_type,
-          document_number_masked,
-          storage_path,
-          original_filename,
-          mime_type,
-          document_status,
-          rejection_reason,
-          reviewed_at
-        ) VALUES (?, ?, ?, ?, ?, ?, 'pending', NULL, NULL)`,
-        [
-          req.sellerId,
-          documentType,
-          maskedNumber,
-          `uploads/${req.file.filename}`,
-          path.basename(req.file.originalname),
-          req.file.mimetype,
-        ]
+      // Check existing document of same type
+      const [existingDocuments] = await pool.query(
+        `SELECT id, storage_path
+         FROM seller_kyc_documents
+         WHERE seller_id = ?
+         AND document_type = ?
+         ORDER BY id DESC
+         LIMIT 1`,
+        [req.sellerId, documentType]
       );
 
-      return res.status(201).json({
+      let message = "";
+
+      if (existingDocuments.length > 0) {
+        const existingDocument = existingDocuments[0];
+
+        // Update existing document
+        await pool.query(
+          `UPDATE seller_kyc_documents
+           SET
+             document_number_masked = ?,
+             storage_path = ?,
+             original_filename = ?,
+             mime_type = ?,
+             document_status = 'pending',
+             rejection_reason = NULL,
+             reviewed_at = NULL,
+             updated_at = CURRENT_TIMESTAMP
+           WHERE id = ?
+           AND seller_id = ?`,
+          [
+            maskedNumber,
+            `uploads/${req.file.filename}`,
+            path.basename(req.file.originalname),
+            req.file.mimetype,
+            existingDocument.id,
+            req.sellerId,
+          ]
+        );
+
+        // Delete replaced file safely
+        if (existingDocument.storage_path) {
+          const oldFilePath = path.join(
+            UPLOAD_DIR,
+            path.basename(existingDocument.storage_path)
+          );
+
+          if (
+            oldFilePath !== req.file.path &&
+            fs.existsSync(oldFilePath)
+          ) {
+            fs.unlink(oldFilePath, (error) => {
+              if (error) {
+                console.error("OLD KYC FILE DELETE ERROR:", error);
+              }
+            });
+          }
+        }
+
+        message = "KYC document updated and sent for review.";
+      } else {
+        // Insert new document
+        await pool.query(
+          `INSERT INTO seller_kyc_documents (
+            seller_id,
+            document_type,
+            document_number_masked,
+            storage_path,
+            original_filename,
+            mime_type,
+            document_status,
+            rejection_reason,
+            reviewed_at
+          ) VALUES (?, ?, ?, ?, ?, ?, 'pending', NULL, NULL)`,
+          [
+            req.sellerId,
+            documentType,
+            maskedNumber,
+            `uploads/${req.file.filename}`,
+            path.basename(req.file.originalname),
+            req.file.mimetype,
+          ]
+        );
+
+        message = "KYC document uploaded for review.";
+      }
+
+      return res.status(200).json({
         success: true,
         status: true,
-        message: "KYC document uploaded for review.",
+        message,
       });
     } catch (error) {
       if (req.file) fs.unlink(req.file.path, () => {});
@@ -673,11 +801,91 @@ router.post(
     }
   }
 );
+// ======================================================
+// SUBMIT SELLER KYC FOR FINAL REVIEW
+// POST /api/sellers/kyc/submit
+// ======================================================
 
-// ======================================================
-// LOGOUT
-// POST /api/sellers/logout
-// ======================================================
+router.post("/kyc/submit", authenticateSeller, async (req, res) => {
+  try {
+    const requiredDocuments = [
+      "gst",
+      "photo",
+      "pan",
+      "aadhaar",
+    ];
+
+    const [documents] = await pool.query(
+      `SELECT document_type, document_status
+       FROM seller_kyc_documents
+       WHERE seller_id = ?
+       ORDER BY id DESC`,
+      [req.sellerId]
+    );
+
+    const latestDocuments = {};
+
+    documents.forEach((doc) => {
+      if (!latestDocuments[doc.document_type]) {
+        latestDocuments[doc.document_type] = doc;
+      }
+    });
+
+    const missingDocuments = [];
+    const rejectedDocuments = [];
+
+    requiredDocuments.forEach((type) => {
+      const doc = latestDocuments[type];
+
+      if (!doc) {
+        missingDocuments.push(type);
+      } else if (doc.document_status === "rejected") {
+        rejectedDocuments.push(type);
+      }
+    });
+
+    if (missingDocuments.length > 0) {
+      return res.status(400).json({
+        success: false,
+        status: false,
+        message: "Please upload all required KYC documents.",
+        missingDocuments,
+      });
+    }
+
+    if (rejectedDocuments.length > 0) {
+      return res.status(400).json({
+        success: false,
+        status: false,
+        message: "Please re-upload rejected KYC documents.",
+        rejectedDocuments,
+      });
+    }
+
+    await pool.query(
+      `UPDATE seller_kyc_documents
+       SET document_status = 'submitted'
+       WHERE seller_id = ?
+       AND document_status = 'pending'`,
+      [req.sellerId]
+    );
+
+    return res.json({
+      success: true,
+      status: true,
+      message: "KYC submitted successfully for admin verification.",
+    });
+
+  } catch (error) {
+    console.error("SELLER KYC SUBMIT ERROR:", error);
+
+    return res.status(500).json({
+      success: false,
+      status: false,
+      message: "Unable to submit KYC documents.",
+    });
+  }
+});
 
 router.post("/logout", authenticateSeller, async (req, res) => {
   try {

@@ -177,7 +177,25 @@ app.use("/api/admin", adminRouter);
 // SELLER
 // ======================================================
 
-app.use("/api/sellers", require("./src/routes/sellors"));
+
+// ======================================================
+// SELLER
+// ======================================================
+
+const sellersRouter = require("./src/routes/sellors");
+
+console.log(
+  "[SELLER ROUTES LOADED]",
+  sellersRouter.stack
+    .filter((layer) => layer.route)
+    .map((layer) => ({
+      path: layer.route.path,
+      methods: Object.keys(layer.route.methods),
+    }))
+);
+
+app.use("/api/sellers", sellersRouter);
+
 
 // ======================================================
 // KYC
