@@ -279,7 +279,20 @@ router.get("/rates", async (req, res) => {
       }
     );
 
-    const data = await response.json().catch(() => ({}));
+    const rawResponse = await response.text();
+
+let data = {};
+
+try {
+  data = JSON.parse(rawResponse);
+} catch {
+  data = { rawResponse };
+}
+
+console.log("[SHIPGLOBAL RATE DEBUG]", {
+  httpStatus: response.status,
+  response: data,
+});
 
     if (!response.ok || data.success === false) {
       console.error("[SHIPGLOBAL RATE ERROR]", {
@@ -677,7 +690,20 @@ router.post("/assign", async (req, res) => {
       signal: AbortSignal.timeout(45000),
     });
 
-    const data = await response.json().catch(() => ({}));
+    const rawResponse = await response.text();
+
+let data = {};
+
+try {
+  data = JSON.parse(rawResponse);
+} catch {
+  data = { rawResponse };
+}
+
+console.log("[SHIPGLOBAL RATE DEBUG]", {
+  httpStatus: response.status,
+  response: data,
+});
 
     const providerSuccess = getProviderSuccess(response, data);
 
