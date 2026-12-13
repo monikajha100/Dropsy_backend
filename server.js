@@ -316,6 +316,19 @@ app.use(
 );
 
 // ======================================================
+// COURIER ROUTES
+// ======================================================
+
+const courierRoutes = require("./src/routes/courier");
+
+// Existing singular API - backward compatibility
+app.use("/api/courier", courierRoutes);
+
+// Frontend expected plural API
+app.use("/api/couriers", courierRoutes);
+
+console.log("[COURIER API] /api/courier and /api/couriers loaded");
+// ======================================================
 // SELLER PRODUCTS
 // ======================================================
 
