@@ -60,7 +60,6 @@ async function sellerAuth(req, res, next) {
   }
 }
 
-// All routes require Dropshy Seller login.
 router.use(sellerAuth);
 
 // ======================================================
@@ -73,7 +72,9 @@ async function readResponse(response) {
   try {
     return JSON.parse(text);
   } catch {
-    return { message: text };
+    return {
+      message: text,
+    };
   }
 }
 
@@ -83,9 +84,98 @@ function getPortalToken(req) {
   ).trim();
 }
 
+function isProviderSuccess(httpResponse, data) {
+  if (!httpResponse.ok) {
+    return false;
+  }
+
+  if (data && typeof data === "object") {
+    if (data.success === false || data.success === 0) {
+      return false;
+    }
+
+    if (data.status === false || data.status === 0) {
+      return false;
+    }
+
+    const status = String(data.status || "").toLowerCase();
+
+    if (["error", "failed", "failure", "rejected"].includes(status)) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+// Extract values from common ShipGlobal response formats.
+function findResponseValue(data, possibleKeys) {
+  if (!data || typeof data !== "object") {
+    return null;
+  }
+
+  const keys = Object.keys(data);
+
+  for (const possibleKey of possibleKeys) {
+    const foundKey = keys.find(
+      (key) => key.toLowerCase() === possibleKey.toLowerCase()
+    );
+
+    if (foundKey && data[foundKey] !== null && data[foundKey] !== "") {
+      const value = data[foundKey];
+
+      if (typeof value !== "object") {
+        return String(value);
+      }
+    }
+  }
+
+  for (const value of Object.values(data)) {
+    if (value && typeof value === "object") {
+      const found = findResponseValue(value, possibleKeys);
+
+      if (found) {
+        return found;
+      }
+    }
+  }
+
+  return null;
+}
+
+function extractShipmentDetails(data) {
+  return {
+    trackingNumber: findResponseValue(data, [
+      "tracking_number",
+      "trackingNumber",
+      "waybill_number",
+      "waybill",
+      "awb",
+      "awb_number",
+      "awb_no",
+      "tracking_no",
+    ]),
+
+    labelUrl: findResponseValue(data, [
+      "label_url",
+      "labelUrl",
+      "label_link",
+      "label",
+      "pdf_url",
+      "download_url",
+      "download_link",
+    ]),
+
+    manifestCode: findResponseValue(data, [
+      "manifest_code",
+      "manifestCode",
+    ]),
+  };
+}
+
 async function getSellerOrder(sellerId, orderId) {
   const [rows] = await pool.query(
-    `SELECT id, seller_id, order_no
+    `SELECT id, seller_id, order_no, status
      FROM orders
      WHERE id = ? AND seller_id = ?
      LIMIT 1`,
@@ -95,9 +185,98 @@ async function getSellerOrder(sellerId, orderId) {
   return rows[0] || null;
 }
 
-// Search by shipment ID first.
-// If not found, search by order ID for compatibility.
+// Save shipment without relying on a unique database index.
+async function saveShipment({
+  sellerId,
+  orderId,
+  orderReference,
+  invoiceNo,
+  service,
+  shipmentStatus,
+  trackingNumber,
+  labelUrl,
+  manifestCode,
+  requestPayload,
+  responsePayload,
+}) {
+  const [existingRows] = await pool.query(
+    `SELECT id
+     FROM shipglobal_shipments
+     WHERE seller_id = ? AND order_id = ?
+     LIMIT 1`,
+    [sellerId, orderId]
+  );
+
+  if (existingRows.length) {
+    await pool.query(
+      `UPDATE shipglobal_shipments
+       SET provider = 'shipglobal_labels',
+           order_reference = ?,
+           invoice_no = ?,
+           service = ?,
+           shipment_status = ?,
+           tracking_number = COALESCE(?, tracking_number),
+           label_url = COALESCE(?, label_url),
+           manifest_code = COALESCE(?, manifest_code),
+           request_payload = ?,
+           response_payload = ?,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = ? AND seller_id = ?`,
+      [
+        orderReference,
+        invoiceNo,
+        service,
+        shipmentStatus,
+        trackingNumber,
+        labelUrl,
+        manifestCode,
+        JSON.stringify(requestPayload),
+        JSON.stringify(responsePayload),
+        existingRows[0].id,
+        sellerId,
+      ]
+    );
+
+    return existingRows[0].id;
+  }
+
+  const [result] = await pool.query(
+    `INSERT INTO shipglobal_shipments
+    (
+      seller_id,
+      order_id,
+      provider,
+      order_reference,
+      invoice_no,
+      service,
+      shipment_status,
+      tracking_number,
+      label_url,
+      manifest_code,
+      request_payload,
+      response_payload
+    )
+    VALUES (?, ?, 'shipglobal_labels', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      sellerId,
+      orderId,
+      orderReference,
+      invoiceNo,
+      service,
+      shipmentStatus,
+      trackingNumber,
+      labelUrl,
+      manifestCode,
+      JSON.stringify(requestPayload),
+      JSON.stringify(responsePayload),
+    ]
+  );
+
+  return result.insertId;
+}
+
 async function getSellerShipment(sellerId, id) {
+  // First search using shipment table primary ID.
   const [shipmentRows] = await pool.query(
     `SELECT *
      FROM shipglobal_shipments
@@ -110,6 +289,7 @@ async function getSellerShipment(sellerId, id) {
     return shipmentRows[0];
   }
 
+  // Fallback: search using original orders.id.
   const [orderRows] = await pool.query(
     `SELECT *
      FROM shipglobal_shipments
@@ -225,6 +405,7 @@ router.post("/labels/addOrder", async (req, res) => {
       });
     }
 
+    // Verify order belongs to logged-in seller.
     const order = await getSellerOrder(sellerId, orderId);
 
     if (!order) {
@@ -249,45 +430,41 @@ router.post("/labels/addOrder", async (req, res) => {
 
     const data = await readResponse(response);
 
-    await pool.query(
-      `INSERT INTO shipglobal_shipments
-       (
-         seller_id,
-         order_id,
-         provider,
-         order_reference,
-         invoice_no,
-         service,
-         shipment_status,
-         request_payload,
-         response_payload
-       )
-       VALUES (?, ?, 'shipglobal_labels', ?, ?, ?, ?, ?, ?)
-       ON DUPLICATE KEY UPDATE
-         order_reference = VALUES(order_reference),
-         invoice_no = VALUES(invoice_no),
-         service = VALUES(service),
-         shipment_status = VALUES(shipment_status),
-         request_payload = VALUES(request_payload),
-         response_payload = VALUES(response_payload),
-         updated_at = CURRENT_TIMESTAMP`,
-      [
-        sellerId,
-        orderId,
-        String(payload.order_reference),
-        String(payload.invoice_no),
-        String(payload.service),
-        response.ok ? "submitted" : "failed",
-        JSON.stringify(payload),
-        JSON.stringify(data),
-      ]
-    );
+    const successful = isProviderSuccess(response, data);
+
+    const details = extractShipmentDetails(data);
+
+    // Save both successful and failed attempts for debugging.
+    const shipmentId = await saveShipment({
+      sellerId,
+      orderId,
+      orderReference: String(payload.order_reference),
+      invoiceNo: String(payload.invoice_no),
+      service: String(payload.service),
+      shipmentStatus: successful ? "submitted" : "failed",
+      trackingNumber: details.trackingNumber,
+      labelUrl: details.labelUrl,
+      manifestCode: details.manifestCode,
+      requestPayload: payload,
+      responsePayload: data,
+    });
+
+    console.log("[SHIPGLOBAL ADD ORDER RESULT]", {
+      sellerId,
+      orderId,
+      shipmentId,
+      successful,
+      trackingNumber: details.trackingNumber,
+      labelUrl: details.labelUrl,
+    });
 
     return res.status(response.status).json({
-      success: response.ok,
-      message: response.ok
-        ? "ShipGlobal order request completed"
+      success: successful,
+      message: successful
+        ? "ShipGlobal order submitted and saved successfully"
         : "ShipGlobal rejected the order request",
+      shipment_id: shipmentId,
+      order_id: orderId,
       data,
     });
   } catch (error) {
@@ -296,6 +473,10 @@ router.post("/labels/addOrder", async (req, res) => {
     return res.status(500).json({
       success: false,
       message: "Unable to create ShipGlobal shipment",
+      error:
+        process.env.NODE_ENV === "development"
+          ? error.message
+          : undefined,
     });
   }
 });
@@ -350,7 +531,7 @@ router.post("/labels/processDestination", async (req, res) => {
     const placeholders = references.map(() => "?").join(",");
 
     const [shipments] = await pool.query(
-      `SELECT id, order_id, order_reference
+      `SELECT id
        FROM shipglobal_shipments
        WHERE seller_id = ?
          AND order_reference IN (${placeholders})`,
@@ -383,7 +564,9 @@ router.post("/labels/processDestination", async (req, res) => {
 
     const data = await readResponse(response);
 
-    if (response.ok) {
+    const successful = isProviderSuccess(response, data);
+
+    if (successful) {
       await pool.query(
         `UPDATE shipglobal_shipments
          SET manifest_code = ?,
@@ -402,7 +585,7 @@ router.post("/labels/processDestination", async (req, res) => {
     }
 
     return res.status(response.status).json({
-      success: response.ok,
+      success: successful,
       data,
     });
   } catch (error) {
@@ -553,9 +736,6 @@ router.get("/shipments", async (req, res) => {
 // ======================================================
 // GET SHIPMENT DETAIL
 // GET /api/shipglobal/shipments/:id
-//
-// First search by shipment ID.
-// If not found, fallback to order ID.
 // ======================================================
 
 router.get("/shipments/:id", async (req, res) => {
