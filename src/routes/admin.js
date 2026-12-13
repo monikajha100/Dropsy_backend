@@ -1737,7 +1737,7 @@ router.post("/product-assignments", verifyAdmin, async (req, res) => {
       });
     }
 
-    // Seller check
+    
     const [sellers] = await pool.query(
       "SELECT id FROM sellers WHERE id = ? LIMIT 1",
       [sellerId]
@@ -1750,7 +1750,7 @@ router.post("/product-assignments", verifyAdmin, async (req, res) => {
       });
     }
 
-    // Product check
+  
     const [products] = await pool.query(
       `SELECT id, product_name, sku, category_name,
               subcategory_name, product_image,
@@ -1842,7 +1842,6 @@ router.post("/product-assignments", verifyAdmin, async (req, res) => {
   }
 });
 
-// GET PRODUCT ASSIGNMENTS
 router.get("/product-assignments", verifyAdmin, async (req, res) => {
   try {
     const [assignments] = await pool.query(`
@@ -1920,7 +1919,7 @@ router.get("/product-requests", verifyAdmin, async (req, res) => {
   }
 });
 
-// APPROVE request -> product seller ke assigned products mein add
+
 router.patch(
   "/product-requests/:id/approve",
   verifyAdmin,
@@ -2013,7 +2012,6 @@ router.patch(
 
       await connection.commit();
 
-      // Notification fail ho to bhi approve success rahe
       try {
         await pool.query(
           `INSERT INTO notifications
@@ -2142,7 +2140,7 @@ router.patch(
 
       return res.status(500).json({
         success: false,
-        message: "Request reject nahi ho payi.",
+        message: "Request rejected successfully.",
         error: error.message,
       });
     }

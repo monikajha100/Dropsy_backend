@@ -203,6 +203,7 @@ function getSubcategoryCode(subcategoryName) {
 // FORMAT: HWC-2-001
 // ======================================================
 
+
 async function generateSku(
   connection,
   categoryName,
@@ -212,7 +213,8 @@ async function generateSku(
   const categoryCode = getCategoryCode(categoryName);
   const subcategoryCode = getSubcategoryCode(subcategoryName);
 
-  const prefix = `${categoryCode}${subcategoryCode}-${subcategoryId}-`;
+  // Subcategory ID removed from SKU
+  const prefix = `${categoryCode}${subcategoryCode}-`;
 
   const [rows] = await connection.query(
     `SELECT sku_code
@@ -244,7 +246,7 @@ async function generateSku(
 
     if (!duplicate.length) break;
 
-    nextNumber += 1;
+    nextNumber++;
     sku = `${prefix}${String(nextNumber).padStart(3, "0")}`;
   }
 

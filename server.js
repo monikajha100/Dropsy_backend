@@ -4,6 +4,7 @@ require("dotenv").config();
 const express = require("express");
 const cors = require("cors");
 const path = require("path");
+const fs = require("fs");
 
 const app = express();
 
@@ -30,7 +31,9 @@ const corsOptions = {
     console.error("[CORS BLOCKED]", origin);
     return callback(new Error("Not allowed by CORS"));
   },
+
   methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+
   allowedHeaders: [
     "Content-Type",
     "Authorization",
@@ -38,6 +41,7 @@ const corsOptions = {
     "X-Requested-With",
     "Origin",
   ],
+
   credentials: true,
   optionsSuccessStatus: 204,
 };
@@ -62,10 +66,45 @@ app.use((req, res, next) => {
 });
 
 // ======================================================
-// STATIC UPLOADS
+// STATIC UPLOADS - PRODUCT IMAGES
 // ======================================================
 
-app.use("/uploads", express.static(path.join(__dirname, "uploads")));
+const uploadPath = path.resolve(__dirname, "uploads");
+
+const productUploadPath = path.join(
+  uploadPath,
+  "products"
+);
+
+// Create upload folders if missing
+if (!fs.existsSync(uploadPath)) {
+  fs.mkdirSync(uploadPath, { recursive: true });
+}
+
+if (!fs.existsSync(productUploadPath)) {
+  fs.mkdirSync(productUploadPath, { recursive: true });
+}
+
+console.log("======================================");
+console.log("[UPLOAD CONFIGURATION]");
+console.log("UPLOAD DIRECTORY:", uploadPath);
+console.log("UPLOAD DIRECTORY EXISTS:", fs.existsSync(uploadPath));
+console.log("PRODUCT DIRECTORY:", productUploadPath);
+console.log("PRODUCT DIRECTORY EXISTS:", fs.existsSync(productUploadPath));
+console.log("======================================");
+
+// Public image access:
+// https://api-backend.dropshy.in/uploads/products/filename.jpg
+
+app.use(
+  "/uploads",
+  express.static(uploadPath, {
+    fallthrough: true,
+    index: false,
+    dotfiles: "deny",
+    maxAge: "1d",
+  })
+);
 
 // ======================================================
 // BANNER
@@ -174,12 +213,7 @@ app.use("/admin", adminRouter);
 app.use("/api/admin", adminRouter);
 
 // ======================================================
-// SELLER
-// ======================================================
-
-
-// ======================================================
-// SELLER
+// SELLERS
 // ======================================================
 
 const sellersRouter = require("./src/routes/sellors");
@@ -195,7 +229,6 @@ console.log(
 );
 
 app.use("/api/sellers", sellersRouter);
-
 
 // ======================================================
 // KYC
@@ -255,15 +288,10 @@ app.use("/api/gst-ledger", require("./src/routes/gstLedger"));
 // CATEGORIES
 // ======================================================
 
-// ======================================================
-// CATEGORIES
-// ======================================================
-
 const categoriesRouter = require("./src/routes/categories");
 
 // Plural API
 app.use("/api/categories", categoriesRouter);
-//const adminOrderRoutes = require("./src/routes/adminorder");
 
 // ======================================================
 // ADMIN ORDER
@@ -272,6 +300,7 @@ app.use("/api/categories", categoriesRouter);
 const adminOrderRoutes = require("./src/routes/adminorder");
 
 app.use("/apiadminorder", adminOrderRoutes);
+
 // ======================================================
 // SHIPGLOBAL COURIER
 // ======================================================
@@ -279,12 +308,13 @@ app.use("/apiadminorder", adminOrderRoutes);
 app.use("/api/shipglobal", require("./src/routes/shipglobal"));
 
 console.log("[SHIPGLOBAL API] /api/shipglobal loaded");
-
 console.log("[ADMIN ORDER API] /apiadminorder loaded");
+
 // Singular API - frontend compatibility
 app.use("/api/category", categoriesRouter);
 
 console.log("[CATEGORIES API] /api/categories and /api/category loaded");
+
 // ======================================================
 // SUPPORT TICKETS
 // ======================================================
@@ -380,5 +410,6 @@ app.listen(PORT, "0.0.0.0", () => {
   console.log("PAYMENT API: /api/payment");
   console.log("GST LEDGER API: /api/gst-ledger");
   console.log("SELLER PRODUCTS API: /api/seller-products");
+  console.log("PRODUCT IMAGE URL: /uploads/products/");
   console.log("--------------------------------------");
 });
