@@ -1,5 +1,10 @@
 
-require("dotenv").config();
+require("dotenv").config({
+  path: require("path").join(__dirname, ".env")
+});
+
+console.log("SHIPGLOBAL USER LOADED:", !!process.env.SHIPGLOBAL_USERNAME);
+console.log("SHIPGLOBAL PASSWORD LOADED:", !!process.env.SHIPGLOBAL_PASSWORD);
 
 const express = require("express");
 const cors = require("cors");
