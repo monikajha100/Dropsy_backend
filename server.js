@@ -13,39 +13,48 @@ const app = express();
 // ======================================================
 
 const allowedOrigins = [
-  "http://localhost:5173",
-  "http://localhost:5174",
-  "http://127.0.0.1:5173",
-  "http://127.0.0.1:5174",
   "https://dropshy.in",
   "https://www.dropshy.in",
   "https://product.dropshy.in",
 ];
 
 const corsOptions = {
-  origin(origin, callback) {
-    if (!origin || allowedOrigins.includes(origin)) {
+  origin: function (origin, callback) {
+    // Allow requests without Origin (Postman/server-to-server)
+    if (!origin) {
+      return callback(null, true);
+    }
+
+    // Allow localhost development
+    const isLocalhost =
+      /^http:\/\/localhost:\d+$/.test(origin) ||
+      /^http:\/\/127\.0\.0\.1:\d+$/.test(origin);
+
+    // Allow production domains
+    const isAllowedDomain = allowedOrigins.includes(origin);
+
+    if (isLocalhost || isAllowedDomain) {
       return callback(null, true);
     }
 
     console.error("[CORS BLOCKED]", origin);
-    return callback(new Error("Not allowed by CORS"));
+    return callback(new Error("Origin not allowed by CORS"));
   },
 
-  methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-
-  allowedHeaders: [
-    "Content-Type",
-    "Authorization",
-    "Accept",
-    "X-Requested-With",
-    "Origin",
+  methods: [
+    "GET",
+    "POST",
+    "PUT",
+    "PATCH",
+    "DELETE",
+    "OPTIONS",
   ],
 
   credentials: true,
   optionsSuccessStatus: 204,
 };
 
+// CORS middleware must be before all routes
 app.use(cors(corsOptions));
 app.options(/.*/, cors(corsOptions));
 
@@ -62,6 +71,7 @@ app.use(express.urlencoded({ extended: true }));
 
 app.use((req, res, next) => {
   console.log(`[REQUEST] ${req.method} ${req.originalUrl}`);
+  console.log("[REQUEST ORIGIN]", req.headers.origin || "No Origin");
   next();
 });
 
@@ -93,7 +103,7 @@ console.log("PRODUCT DIRECTORY:", productUploadPath);
 console.log("PRODUCT DIRECTORY EXISTS:", fs.existsSync(productUploadPath));
 console.log("======================================");
 
-// Public image access:
+// Public image URL:
 // https://api-backend.dropshy.in/uploads/products/filename.jpg
 
 app.use(
@@ -200,7 +210,7 @@ const productRequestRoute = adminRoutes.filter(
 
 console.log("[SELLER PRODUCT REQUEST ROUTES]", productRequestRoute);
 
-// Check call support routes
+// Check admin call support routes
 console.log(
   "[ADMIN CALL SUPPORT ROUTES]",
   adminRoutes.filter((route) =>
@@ -290,7 +300,6 @@ app.use("/api/gst-ledger", require("./src/routes/gstLedger"));
 
 const categoriesRouter = require("./src/routes/categories");
 
-// Plural API
 app.use("/api/categories", categoriesRouter);
 
 // ======================================================
@@ -310,7 +319,7 @@ app.use("/api/shipglobal", require("./src/routes/shipglobal"));
 console.log("[SHIPGLOBAL API] /api/shipglobal loaded");
 console.log("[ADMIN ORDER API] /apiadminorder loaded");
 
-// Singular API - frontend compatibility
+// Singular category API - frontend compatibility
 app.use("/api/category", categoriesRouter);
 
 console.log("[CATEGORIES API] /api/categories and /api/category loaded");
@@ -340,9 +349,15 @@ app.use(
 );
 
 // ======================================================
+// COURIERS
+// ======================================================
+
+app.use("/api/couriers", require("./routes/courierRoutes"));
+
+// ======================================================
 // VENDORS
 // ======================================================
-app.use('/api/couriers', require('./routes/courierRoutes'));
+
 app.use("/api/vendors", require("./src/routes/vendors"));
 
 // ======================================================
@@ -366,6 +381,14 @@ app.use((err, req, res, next) => {
 
   if (res.headersSent) {
     return next(err);
+  }
+
+  // CORS errors should return a clear response
+  if (err.message === "Origin not allowed by CORS") {
+    return res.status(403).json({
+      success: false,
+      message: "CORS blocked this origin",
+    });
   }
 
   res.status(500).json({
@@ -411,5 +434,6 @@ app.listen(PORT, "0.0.0.0", () => {
   console.log("GST LEDGER API: /api/gst-ledger");
   console.log("SELLER PRODUCTS API: /api/seller-products");
   console.log("PRODUCT IMAGE URL: /uploads/products/");
+  console.log("CORS: localhost + configured production domains");
   console.log("--------------------------------------");
 });
