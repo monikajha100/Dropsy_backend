@@ -149,7 +149,7 @@ function deleteUploadedFiles(files = []) {
 
 function getUploadedImagePaths(files = []) {
   return files.map(
-    (file) => `uploads/products/${file.filename}`
+    (file) => `/uploads/products/${file.filename}`
   );
 }
 
