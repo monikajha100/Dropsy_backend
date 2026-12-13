@@ -961,7 +961,7 @@ router.put("/:id", upload.array("product_image", 4), async (req, res) => {
       finalImages = [oldProduct.product_image];
     }
 
-    iif (req.body.existing_images !== undefined) {
+    if (req.body.existing_images !== undefined) {
   finalImages = parseImageList(req.body.existing_images).map((url) =>
     url.replace(/^https?:\/\/[^/]+(?=\/uploads\/)/i, "")
   );
