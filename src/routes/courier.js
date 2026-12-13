@@ -8,13 +8,23 @@ const pool = require("./pool");
 // SHIPGLOBAL CONFIGURATION
 // ======================================================
 
+
 const API_URL = (
   process.env.SHIPGLOBAL_API_URL ||
+  process.env.SHIPGLOBAL_BASE_URL ||
   "https://app.shipglobal.in/apiv1"
 ).replace(/\/+$/, "");
 
-const API_USERNAME = process.env.SHIPGLOBAL_API_USERNAME || "";
-const API_PASSWORD = process.env.SHIPGLOBAL_API_PASSWORD || "";
+const API_USERNAME =
+  process.env.SHIPGLOBAL_API_USERNAME ||
+  process.env.SHIPGLOBAL_USERNAME ||
+  "";
+
+const API_PASSWORD =
+  process.env.SHIPGLOBAL_API_PASSWORD ||
+  process.env.SHIPGLOBAL_PASSWORD ||
+  "";
+
 
 // ======================================================
 // HELPERS
