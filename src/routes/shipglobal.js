@@ -9,9 +9,11 @@ const LABELS_URL = "https://labels.shipglobal.in/api/v1";
 // ======================================================
 // SELLER AUTHENTICATION
 // ======================================================
+
 async function sellerAuth(req, res, next) {
   try {
     const authHeader = req.headers.authorization || "";
+
     const token = authHeader.startsWith("Bearer ")
       ? authHeader.slice(7).trim()
       : "";
@@ -46,9 +48,11 @@ async function sellerAuth(req, res, next) {
     }
 
     req.sellerId = Number(sessions[0].seller_id);
+
     next();
   } catch (error) {
     console.error("[SHIPGLOBAL SELLER AUTH]", error);
+
     return res.status(500).json({
       success: false,
       message: "Seller authentication failed",
@@ -62,6 +66,7 @@ router.use(sellerAuth);
 // ======================================================
 // HELPERS
 // ======================================================
+
 async function readResponse(response) {
   const text = await response.text();
 
@@ -73,13 +78,9 @@ async function readResponse(response) {
 }
 
 function getPortalToken(req) {
-  return String(req.headers["x-shipglobal-token"] || "").trim();
-}
-
-function validObject(value) {
-  return value &&
-    typeof value === "object" &&
-    !Array.isArray(value);
+  return String(
+    req.headers["x-shipglobal-token"] || ""
+  ).trim();
 }
 
 async function getSellerOrder(sellerId, orderId) {
@@ -94,22 +95,37 @@ async function getSellerOrder(sellerId, orderId) {
   return rows[0] || null;
 }
 
-async function getSellerShipment(sellerId, orderId) {
-  const [rows] = await pool.query(
+// Search by shipment ID first.
+// If not found, search by order ID for compatibility.
+async function getSellerShipment(sellerId, id) {
+  const [shipmentRows] = await pool.query(
     `SELECT *
      FROM shipglobal_shipments
-     WHERE seller_id = ? AND order_id = ?
+     WHERE id = ? AND seller_id = ?
      LIMIT 1`,
-    [sellerId, orderId]
+    [id, sellerId]
   );
 
-  return rows[0] || null;
+  if (shipmentRows.length) {
+    return shipmentRows[0];
+  }
+
+  const [orderRows] = await pool.query(
+    `SELECT *
+     FROM shipglobal_shipments
+     WHERE order_id = ? AND seller_id = ?
+     LIMIT 1`,
+    [id, sellerId]
+  );
+
+  return orderRows[0] || null;
 }
 
 // ======================================================
 // LABEL PORTAL LOGIN
 // POST /api/shipglobal/labels/login
 // ======================================================
+
 router.post("/labels/login", async (req, res) => {
   try {
     const { email, password } = req.body || {};
@@ -152,30 +168,13 @@ router.post("/labels/login", async (req, res) => {
 // ======================================================
 // ADD SHIPMENT ORDER
 // POST /api/shipglobal/labels/addOrder
-//
-// Header:
-// Authorization: Bearer DROPSHY_SELLER_TOKEN
-// x-shipglobal-token: SHIPGLOBAL_PORTAL_TOKEN
-//
-// Body:
-// {
-//   "order_id": 123,
-//   "invoice_no": "...",
-//   "invoice_date": "...",
-//   "order_reference": "...",
-//   "service": "...",
-//   "package_weight": "...",
-//   "package_length": "...",
-//   "package_breadth": "...",
-//   "package_height": "...",
-//   "currency_code": "...",
-//   "vendor_order_items": []
-// }
 // ======================================================
+
 router.post("/labels/addOrder", async (req, res) => {
   try {
     const sellerId = req.sellerId;
     const payload = { ...req.body };
+
     const orderId = Number(payload.order_id);
     const portalToken = getPortalToken(req);
 
@@ -305,9 +304,11 @@ router.post("/labels/addOrder", async (req, res) => {
 // PROCESS DESTINATION
 // POST /api/shipglobal/labels/processDestination
 // ======================================================
+
 router.post("/labels/processDestination", async (req, res) => {
   try {
     const sellerId = req.sellerId;
+
     const {
       service,
       order_reference_numbers,
@@ -418,10 +419,13 @@ router.post("/labels/processDestination", async (req, res) => {
 // DOWNLOAD LABEL
 // POST /api/shipglobal/labels/downloadLabel
 // ======================================================
+
 router.post("/labels/downloadLabel", async (req, res) => {
   try {
     const sellerId = req.sellerId;
+
     const { order_reference, invoice_no } = req.body || {};
+
     const portalToken = getPortalToken(req);
 
     if (!portalToken) {
@@ -479,7 +483,9 @@ router.post("/labels/downloadLabel", async (req, res) => {
       response.headers.get("content-type") ||
       "application/octet-stream";
 
-    const buffer = Buffer.from(await response.arrayBuffer());
+    const buffer = Buffer.from(
+      await response.arrayBuffer()
+    );
 
     res.status(response.status);
     res.setHeader("Content-Type", contentType);
@@ -506,6 +512,7 @@ router.post("/labels/downloadLabel", async (req, res) => {
 // GET SELLER SHIPMENTS
 // GET /api/shipglobal/shipments
 // ======================================================
+
 router.get("/shipments", async (req, res) => {
   try {
     const [rows] = await pool.query(
@@ -544,29 +551,34 @@ router.get("/shipments", async (req, res) => {
 });
 
 // ======================================================
-// GET SHIPMENT BY ORDER ID
-// GET /api/shipglobal/shipments/:orderId
+// GET SHIPMENT DETAIL
+// GET /api/shipglobal/shipments/:id
+//
+// First search by shipment ID.
+// If not found, fallback to order ID.
 // ======================================================
-router.get("/shipments/:orderId", async (req, res) => {
-  try {
-    const orderId = Number(req.params.orderId);
 
-    if (!Number.isInteger(orderId) || orderId <= 0) {
+router.get("/shipments/:id", async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+
+    if (!Number.isInteger(id) || id <= 0) {
       return res.status(400).json({
         success: false,
-        message: "Invalid order ID",
+        message: "Invalid shipment ID",
       });
     }
 
     const shipment = await getSellerShipment(
       req.sellerId,
-      orderId
+      id
     );
 
     if (!shipment) {
       return res.status(404).json({
         success: false,
-        message: "Shipment not found",
+        message: "Shipment not found for this seller",
+        searched_id: id,
       });
     }
 
