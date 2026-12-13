@@ -4,7 +4,6 @@ require("dotenv").config();
 const express = require("express");
 const cors = require("cors");
 const path = require("path");
-const fs = require("fs");
 
 const app = express();
 
@@ -13,48 +12,36 @@ const app = express();
 // ======================================================
 
 const allowedOrigins = [
+  "http://localhost:5173",
+  "http://localhost:5174",
+  "http://127.0.0.1:5173",
+  "http://127.0.0.1:5174",
   "https://dropshy.in",
   "https://www.dropshy.in",
   "https://product.dropshy.in",
 ];
 
 const corsOptions = {
-  origin: function (origin, callback) {
-    // Allow requests without Origin (Postman/server-to-server)
-    if (!origin) {
-      return callback(null, true);
-    }
-
-    // Allow localhost development
-    const isLocalhost =
-      /^http:\/\/localhost:\d+$/.test(origin) ||
-      /^http:\/\/127\.0\.0\.1:\d+$/.test(origin);
-
-    // Allow production domains
-    const isAllowedDomain = allowedOrigins.includes(origin);
-
-    if (isLocalhost || isAllowedDomain) {
+  origin(origin, callback) {
+    if (!origin || allowedOrigins.includes(origin)) {
       return callback(null, true);
     }
 
     console.error("[CORS BLOCKED]", origin);
-    return callback(new Error("Origin not allowed by CORS"));
+    return callback(new Error("Not allowed by CORS"));
   },
-
-  methods: [
-    "GET",
-    "POST",
-    "PUT",
-    "PATCH",
-    "DELETE",
-    "OPTIONS",
+  methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+  allowedHeaders: [
+    "Content-Type",
+    "Authorization",
+    "Accept",
+    "X-Requested-With",
+    "Origin",
   ],
-
   credentials: true,
   optionsSuccessStatus: 204,
 };
 
-// CORS middleware must be before all routes
 app.use(cors(corsOptions));
 app.options(/.*/, cors(corsOptions));
 
@@ -71,50 +58,29 @@ app.use(express.urlencoded({ extended: true }));
 
 app.use((req, res, next) => {
   console.log(`[REQUEST] ${req.method} ${req.originalUrl}`);
-  console.log("[REQUEST ORIGIN]", req.headers.origin || "No Origin");
   next();
 });
 
 // ======================================================
-// STATIC UPLOADS - PRODUCT IMAGES
+// STATIC UPLOADS
 // ======================================================
 
-const uploadPath = path.resolve(__dirname, "uploads");
+app.use("/uploads", express.static(path.join(__dirname, "uploads")));
 
-const productUploadPath = path.join(
-  uploadPath,
-  "products"
-);
+const fs = require("fs");
 
-// Create upload folders if missing
-if (!fs.existsSync(uploadPath)) {
-  fs.mkdirSync(uploadPath, { recursive: true });
-}
+const uploadPath = path.join(__dirname, "uploads");
+const productUploadPath = path.join(uploadPath, "products");
 
-if (!fs.existsSync(productUploadPath)) {
-  fs.mkdirSync(productUploadPath, { recursive: true });
-}
-
-console.log("======================================");
-console.log("[UPLOAD CONFIGURATION]");
 console.log("UPLOAD DIRECTORY:", uploadPath);
 console.log("UPLOAD DIRECTORY EXISTS:", fs.existsSync(uploadPath));
 console.log("PRODUCT DIRECTORY:", productUploadPath);
 console.log("PRODUCT DIRECTORY EXISTS:", fs.existsSync(productUploadPath));
-console.log("======================================");
 
-// Public image URL:
-// https://api-backend.dropshy.in/uploads/products/filename.jpg
+app.use("/uploads", express.static(uploadPath, {
+  fallthrough: false
+}));
 
-app.use(
-  "/uploads",
-  express.static(uploadPath, {
-    fallthrough: true,
-    index: false,
-    dotfiles: "deny",
-    maxAge: "1d",
-  })
-);
 
 // ======================================================
 // BANNER
@@ -210,7 +176,7 @@ const productRequestRoute = adminRoutes.filter(
 
 console.log("[SELLER PRODUCT REQUEST ROUTES]", productRequestRoute);
 
-// Check admin call support routes
+// Check call support routes
 console.log(
   "[ADMIN CALL SUPPORT ROUTES]",
   adminRoutes.filter((route) =>
@@ -223,7 +189,12 @@ app.use("/admin", adminRouter);
 app.use("/api/admin", adminRouter);
 
 // ======================================================
-// SELLERS
+// SELLER
+// ======================================================
+
+
+// ======================================================
+// SELLER
 // ======================================================
 
 const sellersRouter = require("./src/routes/sellors");
@@ -239,6 +210,7 @@ console.log(
 );
 
 app.use("/api/sellers", sellersRouter);
+
 
 // ======================================================
 // KYC
@@ -298,9 +270,15 @@ app.use("/api/gst-ledger", require("./src/routes/gstLedger"));
 // CATEGORIES
 // ======================================================
 
+// ======================================================
+// CATEGORIES
+// ======================================================
+
 const categoriesRouter = require("./src/routes/categories");
 
+// Plural API
 app.use("/api/categories", categoriesRouter);
+//const adminOrderRoutes = require("./src/routes/adminorder");
 
 // ======================================================
 // ADMIN ORDER
@@ -309,7 +287,6 @@ app.use("/api/categories", categoriesRouter);
 const adminOrderRoutes = require("./src/routes/adminorder");
 
 app.use("/apiadminorder", adminOrderRoutes);
-
 // ======================================================
 // SHIPGLOBAL COURIER
 // ======================================================
@@ -317,13 +294,12 @@ app.use("/apiadminorder", adminOrderRoutes);
 app.use("/api/shipglobal", require("./src/routes/shipglobal"));
 
 console.log("[SHIPGLOBAL API] /api/shipglobal loaded");
-console.log("[ADMIN ORDER API] /apiadminorder loaded");
 
-// Singular category API - frontend compatibility
+console.log("[ADMIN ORDER API] /apiadminorder loaded");
+// Singular API - frontend compatibility
 app.use("/api/category", categoriesRouter);
 
 console.log("[CATEGORIES API] /api/categories and /api/category loaded");
-
 // ======================================================
 // SUPPORT TICKETS
 // ======================================================
@@ -347,12 +323,6 @@ app.use(
   "/api/seller-products",
   require("./src/routes/sellerproduct")
 );
-
-// ======================================================
-// COURIERS
-// ======================================================
-
-app.use("/api/couriers", require("./routes/courierRoutes"));
 
 // ======================================================
 // VENDORS
@@ -381,14 +351,6 @@ app.use((err, req, res, next) => {
 
   if (res.headersSent) {
     return next(err);
-  }
-
-  // CORS errors should return a clear response
-  if (err.message === "Origin not allowed by CORS") {
-    return res.status(403).json({
-      success: false,
-      message: "CORS blocked this origin",
-    });
   }
 
   res.status(500).json({
@@ -433,7 +395,5 @@ app.listen(PORT, "0.0.0.0", () => {
   console.log("PAYMENT API: /api/payment");
   console.log("GST LEDGER API: /api/gst-ledger");
   console.log("SELLER PRODUCTS API: /api/seller-products");
-  console.log("PRODUCT IMAGE URL: /uploads/products/");
-  console.log("CORS: localhost + configured production domains");
   console.log("--------------------------------------");
 });
