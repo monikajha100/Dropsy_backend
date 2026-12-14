@@ -77,29 +77,93 @@ app.use((req, res, next) => {
 const uploadPath = path.resolve(__dirname, "uploads");
 const productUploadPath = path.resolve(uploadPath, "products");
 
-// Create directories if missing
+// Create upload folders if they do not exist
 fs.mkdirSync(productUploadPath, { recursive: true });
 
-console.log("======================================");
-console.log("UPLOAD DIRECTORY:", uploadPath);
-console.log("UPLOAD DIRECTORY EXISTS:", fs.existsSync(uploadPath));
-console.log("PRODUCT DIRECTORY:", productUploadPath);
-console.log("PRODUCT DIRECTORY EXISTS:", fs.existsSync(productUploadPath));
+console.log("\n========== IMAGE STORAGE CHECK ==========");
+console.log("SERVER ROOT:", __dirname);
+console.log("UPLOAD PATH:", uploadPath);
+console.log("PRODUCT PATH:", productUploadPath);
+console.log("UPLOAD EXISTS:", fs.existsSync(uploadPath));
+console.log("PRODUCT FOLDER EXISTS:", fs.existsSync(productUploadPath));
 
-// Actual image reported by frontend
+// Check existing images
+try {
+  const imageFiles = fs.readdirSync(productUploadPath);
+
+  console.log("TOTAL PRODUCT IMAGES:", imageFiles.length);
+  console.log("FIRST 10 IMAGE FILES:", imageFiles.slice(0, 10));
+} catch (error) {
+  console.error("[IMAGE DIRECTORY ERROR]", error.message);
+}
+
+// Check a known image
 const testImage = "product-1796465018633-405347.jpg";
+const testImagePath = path.join(productUploadPath, testImage);
 
-const testImagePath = path.join(
-  productUploadPath,
-  testImage
-);
+console.log("TEST IMAGE:", testImage);
+console.log("TEST IMAGE PATH:", testImagePath);
+console.log("TEST IMAGE EXISTS:", fs.existsSync(testImagePath));
 
-console.log("IMAGE TEST PATH:", testImagePath);
-console.log("IMAGE FILE EXISTS:", fs.existsSync(testImagePath));
-console.log("UPLOAD STATIC URL:", `/uploads/${testImage}`);
-console.log("======================================");
+console.log("========== IMAGE STORAGE CHECK END ==========\n");
 
-// Serve files from backend/uploads
+// ======================================================
+// DIRECT PRODUCT IMAGE ROUTE
+// ======================================================
+
+app.get("/uploads/products/:filename", (req, res) => {
+  try {
+    const filename = path.basename(req.params.filename);
+    const filePath = path.join(productUploadPath, filename);
+
+    console.log("[IMAGE REQUEST]", filename);
+    console.log("[IMAGE FILE PATH]", filePath);
+
+    if (!fs.existsSync(filePath)) {
+      console.error("[IMAGE NOT FOUND]", filePath);
+
+      return res.status(404).json({
+        success: false,
+        message: "Image file not found in backend uploads/products folder",
+        filename,
+      });
+    }
+
+    const stat = fs.statSync(filePath);
+
+    if (!stat.isFile()) {
+      return res.status(404).json({
+        success: false,
+        message: "Requested image is not a file",
+        filename,
+      });
+    }
+
+    res.sendFile(filePath, (error) => {
+      if (error) {
+        console.error("[IMAGE SEND ERROR]", error.message);
+
+        if (!res.headersSent) {
+          res.status(500).json({
+            success: false,
+            message: "Unable to send product image",
+          });
+        }
+      }
+    });
+  } catch (error) {
+    console.error("[IMAGE ROUTE ERROR]", error);
+
+    if (!res.headersSent) {
+      res.status(500).json({
+        success: false,
+        message: "Product image server error",
+      });
+    }
+  }
+});
+
+// Serve all other uploaded files
 app.use(
   "/uploads",
   express.static(uploadPath, {
@@ -108,6 +172,8 @@ app.use(
     maxAge: "7d",
   })
 );
+
+console.log("[UPLOAD STATIC ROUTE READY] /uploads");
 
 // ======================================================
 // BANNER
@@ -436,5 +502,6 @@ app.listen(PORT, "0.0.0.0", () => {
   console.log("GST LEDGER API: /api/gst-ledger");
   console.log("SELLER PRODUCTS API: /api/seller-products");
   console.log("UPLOADS API: /uploads");
+  console.log("PRODUCT IMAGE API: /uploads/products/:filename");
   console.log("--------------------------------------");
 });
