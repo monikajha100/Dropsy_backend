@@ -37,7 +37,15 @@ const corsOptions = {
     return callback(new Error("Not allowed by CORS"));
   },
 
-  methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+  methods: [
+    "GET",
+    "POST",
+    "PUT",
+    "PATCH",
+    "DELETE",
+    "OPTIONS",
+    "HEAD",
+  ],
 
   allowedHeaders: [
     "Content-Type",
@@ -45,10 +53,19 @@ const corsOptions = {
     "Accept",
     "X-Requested-With",
     "Origin",
+    "Cache-Control",
+    "Pragma",
+  ],
+
+  exposedHeaders: [
+    "Content-Length",
+    "Content-Type",
+    "Content-Disposition",
   ],
 
   credentials: true,
   optionsSuccessStatus: 204,
+  preflightContinue: false,
 };
 
 app.use(cors(corsOptions));
@@ -71,13 +88,12 @@ app.use((req, res, next) => {
 });
 
 // ======================================================
-// STATIC UPLOADS - PRODUCT IMAGES
+// PRODUCT IMAGE STORAGE
 // ======================================================
 
 const uploadPath = path.resolve(__dirname, "uploads");
 const productUploadPath = path.resolve(uploadPath, "products");
 
-// Create upload folders if they do not exist
 fs.mkdirSync(productUploadPath, { recursive: true });
 
 console.log("\n========== IMAGE STORAGE CHECK ==========");
@@ -87,7 +103,6 @@ console.log("PRODUCT PATH:", productUploadPath);
 console.log("UPLOAD EXISTS:", fs.existsSync(uploadPath));
 console.log("PRODUCT FOLDER EXISTS:", fs.existsSync(productUploadPath));
 
-// Check existing images
 try {
   const imageFiles = fs.readdirSync(productUploadPath);
 
@@ -97,14 +112,12 @@ try {
   console.error("[IMAGE DIRECTORY ERROR]", error.message);
 }
 
-// Check a known image
-const testImage = "product-1796465018633-405347.jpg";
+const testImage = "product-1796051418150-574410.png";
 const testImagePath = path.join(productUploadPath, testImage);
 
 console.log("TEST IMAGE:", testImage);
 console.log("TEST IMAGE PATH:", testImagePath);
 console.log("TEST IMAGE EXISTS:", fs.existsSync(testImagePath));
-
 console.log("========== IMAGE STORAGE CHECK END ==========\n");
 
 // ======================================================
@@ -117,7 +130,6 @@ app.get("/uploads/products/:filename", (req, res) => {
     const filePath = path.join(productUploadPath, filename);
 
     console.log("[IMAGE REQUEST]", filename);
-    console.log("[IMAGE FILE PATH]", filePath);
 
     if (!fs.existsSync(filePath)) {
       console.error("[IMAGE NOT FOUND]", filePath);
@@ -163,7 +175,7 @@ app.get("/uploads/products/:filename", (req, res) => {
   }
 });
 
-// Serve all other uploaded files
+// Serve other uploaded files
 app.use(
   "/uploads",
   express.static(uploadPath, {
@@ -226,7 +238,6 @@ const adminRoutes = adminRouter.stack
 
 console.log("[ADMIN ROUTES LOADED]", adminRoutes);
 
-// Check master products GET route
 const masterProductRoute = adminRoutes.filter(
   (route) =>
     route.path === "/master-products" &&
@@ -238,7 +249,6 @@ console.log(
   masterProductRoute.length > 0 ? "FOUND" : "NOT FOUND"
 );
 
-// Check product assignments GET route
 const assignmentGetRoute = adminRoutes.filter(
   (route) =>
     route.path === "/product-assignments" &&
@@ -250,7 +260,6 @@ console.log(
   assignmentGetRoute.length > 0 ? "FOUND" : "NOT FOUND"
 );
 
-// Check product assignments POST route
 const assignmentPostRoute = adminRoutes.filter(
   (route) =>
     route.path === "/product-assignments" &&
@@ -262,14 +271,12 @@ console.log(
   assignmentPostRoute.length > 0 ? "FOUND" : "NOT FOUND"
 );
 
-// Check seller product requests
 const productRequestRoute = adminRoutes.filter(
   (route) => String(route.path).includes("product-requests")
 );
 
 console.log("[SELLER PRODUCT REQUEST ROUTES]", productRequestRoute);
 
-// Check call support routes
 console.log(
   "[ADMIN CALL SUPPORT ROUTES]",
   adminRoutes.filter((route) =>
@@ -277,7 +284,6 @@ console.log(
   )
 );
 
-// Mount admin router
 app.use("/admin", adminRouter);
 app.use("/api/admin", adminRouter);
 
@@ -345,10 +351,7 @@ console.log(
     }))
 );
 
-// Singular API
 app.use("/api/product", productRouter);
-
-// Plural API compatibility
 app.use("/api/products", productRouter);
 
 console.log("[PRODUCT API] /api/product and /api/products loaded");
@@ -365,10 +368,7 @@ app.use("/api/gst-ledger", require("./src/routes/gstLedger"));
 
 const categoriesRouter = require("./src/routes/categories");
 
-// Plural API
 app.use("/api/categories", categoriesRouter);
-
-// Singular API compatibility
 app.use("/api/category", categoriesRouter);
 
 console.log("[CATEGORIES API] /api/categories and /api/category loaded");
@@ -384,7 +384,7 @@ app.use("/apiadminorder", adminOrderRoutes);
 console.log("[ADMIN ORDER API] /apiadminorder loaded");
 
 // ======================================================
-// SHIPGLOBAL COURIER
+// SHIPGLOBAL
 // ======================================================
 
 app.use("/api/shipglobal", require("./src/routes/shipglobal"));
@@ -412,10 +412,7 @@ app.use(
 
 const courierRoutes = require("./src/routes/courier");
 
-// Singular API
 app.use("/api/courier", courierRoutes);
-
-// Plural API compatibility
 app.use("/api/couriers", courierRoutes);
 
 console.log("[COURIER API] /api/courier and /api/couriers loaded");
@@ -492,8 +489,6 @@ app.listen(PORT, "0.0.0.0", () => {
   console.log("DROPSHY BACKEND STARTED SUCCESSFULLY");
   console.log(`PORT: ${PORT}`);
   console.log("ADMIN API: /admin and /api/admin");
-  console.log("MASTER PRODUCTS API: /api/admin/master-products");
-  console.log("PRODUCT ASSIGNMENT API: /api/admin/product-assignments");
   console.log("SELLER API: /api/sellers");
   console.log("KYC API: /api/kyc");
   console.log("WALLET API: /api/wallet");
@@ -503,5 +498,6 @@ app.listen(PORT, "0.0.0.0", () => {
   console.log("SELLER PRODUCTS API: /api/seller-products");
   console.log("UPLOADS API: /uploads");
   console.log("PRODUCT IMAGE API: /uploads/products/:filename");
+  console.log("COURIER API: /api/courier and /api/couriers");
   console.log("--------------------------------------");
 });
