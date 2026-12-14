@@ -1700,7 +1700,39 @@ router.patch(
       connection.release();
     }
   })
-);
+);// ======================================================
+// ADMIN MASTER PRODUCTS
+// GET /api/admin/master-products
+// GET /api/admin/assignable-products
+// ======================================================
+
+async function getMasterProducts(req, res) {
+  try {
+    const [products] = await pool.query(`
+      SELECT *
+      FROM admin_products
+      ORDER BY id DESC
+    `);
+
+    return res.status(200).json({
+      success: true,
+      count: products.length,
+      products,
+      data: products,
+    });
+  } catch (error) {
+    console.error("ADMIN MASTER PRODUCTS ERROR:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Master products fetch nahi ho paaye.",
+      error: error.message,
+    });
+  }
+}
+
+router.get("/master-products", verifyAdmin, getMasterProducts);
+router.get("/assignable-products", verifyAdmin, getMasterProducts);
 
 
 // ======================================================
