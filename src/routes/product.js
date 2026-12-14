@@ -1,4 +1,3 @@
-
 const express = require("express");
 const multer = require("multer");
 const path = require("path");
@@ -8,10 +7,13 @@ const pool = require("./pool");
 const router = express.Router();
 
 // ======================================================
-// IMAGE UPLOAD DIRECTORY
+// PERMANENT PRODUCT IMAGE STORAGE
 // ======================================================
 
-const uploadDir = path.join(
+const HOSTINGER_PRODUCT_DIR =
+  "/home/u392101910/domains/api-backend.dropshy.in/public_html/uploads/products";
+
+const LOCAL_PRODUCT_DIR = path.resolve(
   __dirname,
   "..",
   "..",
@@ -19,7 +21,19 @@ const uploadDir = path.join(
   "products"
 );
 
+// Hostinger Linux = permanent folder
+// Windows local = project uploads folder
+const uploadDir =
+  process.env.PRODUCT_UPLOAD_DIR ||
+  (process.platform === "win32"
+    ? LOCAL_PRODUCT_DIR
+    : HOSTINGER_PRODUCT_DIR);
+
 fs.mkdirSync(uploadDir, { recursive: true });
+
+console.log("========== PRODUCT IMAGE STORAGE ==========");
+console.log("[PRODUCT IMAGE STORAGE]", uploadDir);
+console.log("[PRODUCT IMAGE STORAGE EXISTS]", fs.existsSync(uploadDir));
 
 // ======================================================
 // MULTER - MULTIPLE IMAGES (MAX 4)

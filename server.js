@@ -88,18 +88,34 @@ app.use((req, res, next) => {
 });
 
 // ======================================================
-// PRODUCT IMAGE STORAGE
+// PERMANENT PRODUCT IMAGE STORAGE
 // ======================================================
 
+// Other uploads continue using the existing project folder.
 const uploadPath = path.resolve(__dirname, "uploads");
-const productUploadPath = path.resolve(uploadPath, "products");
 
+// Permanent folder outside Hostinger versioned deployments.
+const HOSTINGER_PRODUCT_DIR =
+  "/home/u392101910/domains/api-backend.dropshy.in/public_html/uploads/products";
+
+// Local Windows development folder.
+const LOCAL_PRODUCT_DIR = path.join(uploadPath, "products");
+
+// PRODUCT_UPLOAD_DIR can override the default when required.
+const productUploadPath =
+  process.env.PRODUCT_UPLOAD_DIR ||
+  (process.platform === "win32"
+    ? LOCAL_PRODUCT_DIR
+    : HOSTINGER_PRODUCT_DIR);
+
+// Create directories.
+fs.mkdirSync(uploadPath, { recursive: true });
 fs.mkdirSync(productUploadPath, { recursive: true });
 
-console.log("\n========== IMAGE STORAGE CHECK ==========");
+console.log("\n========== PERMANENT IMAGE STORAGE ==========");
 console.log("SERVER ROOT:", __dirname);
-console.log("UPLOAD PATH:", uploadPath);
-console.log("PRODUCT PATH:", productUploadPath);
+console.log("OTHER UPLOAD PATH:", uploadPath);
+console.log("PRODUCT IMAGE PATH:", productUploadPath);
 console.log("UPLOAD EXISTS:", fs.existsSync(uploadPath));
 console.log("PRODUCT FOLDER EXISTS:", fs.existsSync(productUploadPath));
 
@@ -136,7 +152,7 @@ app.get("/uploads/products/:filename", (req, res) => {
 
       return res.status(404).json({
         success: false,
-        message: "Image file not found in backend uploads/products folder",
+        message: "Product image not found",
         filename,
       });
     }
@@ -175,7 +191,10 @@ app.get("/uploads/products/:filename", (req, res) => {
   }
 });
 
-// Serve other uploaded files
+// ======================================================
+// OTHER UPLOAD FILES
+// ======================================================
+
 app.use(
   "/uploads",
   express.static(uploadPath, {
@@ -185,6 +204,7 @@ app.use(
   })
 );
 
+console.log("[PERMANENT PRODUCT IMAGE ROUTE READY]");
 console.log("[UPLOAD STATIC ROUTE READY] /uploads");
 
 // ======================================================
