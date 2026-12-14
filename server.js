@@ -87,6 +87,17 @@ console.log("PRODUCT DIRECTORY EXISTS:", fs.existsSync(productUploadPath));
 
 // Serve uploaded files
 app.use("/uploads", express.static(uploadPath));
+const testImage = "product-1796578537592-279535.jpg";
+
+const testImagePath = path.join(
+  productUploadPath,
+  testImage
+);
+
+console.log("================================");
+console.log("IMAGE TEST PATH:", testImagePath);
+console.log("IMAGE FILE EXISTS:", fs.existsSync(testImagePath));
+console.log("================================");
 
 // ======================================================
 // BANNER
