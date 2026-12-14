@@ -1,4 +1,3 @@
-
 require("dotenv").config({
   path: require("path").join(__dirname, ".env"),
 });
@@ -8,13 +7,10 @@ const cors = require("cors");
 const path = require("path");
 const fs = require("fs");
 
-console.log("SHIPGLOBAL USER LOADED:", !!process.env.SHIPGLOBAL_USERNAME);
-console.log("SHIPGLOBAL PASSWORD LOADED:", !!process.env.SHIPGLOBAL_PASSWORD);
-
 const app = express();
 
 // ======================================================
-// CORS CONFIGURATION
+// CORS
 // ======================================================
 
 const allowedOrigins = [
@@ -32,13 +28,10 @@ const corsOptions = {
     if (!origin || allowedOrigins.includes(origin)) {
       return callback(null, true);
     }
-
     console.error("[CORS BLOCKED]", origin);
     return callback(new Error("Not allowed by CORS"));
   },
-
   methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-
   allowedHeaders: [
     "Content-Type",
     "Authorization",
@@ -46,7 +39,6 @@ const corsOptions = {
     "X-Requested-With",
     "Origin",
   ],
-
   credentials: true,
   optionsSuccessStatus: 204,
 };
@@ -55,15 +47,11 @@ app.use(cors(corsOptions));
 app.options(/.*/, cors(corsOptions));
 
 // ======================================================
-// BODY PARSER
+// BODY PARSER + LOGGER
 // ======================================================
 
 app.use(express.json({ limit: "10mb" }));
 app.use(express.urlencoded({ extended: true }));
-
-// ======================================================
-// REQUEST LOGGER
-// ======================================================
 
 app.use((req, res, next) => {
   console.log(`[REQUEST] ${req.method} ${req.originalUrl}`);
@@ -75,288 +63,61 @@ app.use((req, res, next) => {
 // ======================================================
 
 const uploadPath = path.join(__dirname, "uploads");
-const productUploadPath = path.join(uploadPath, "products");
+fs.mkdirSync(path.join(uploadPath, "products"), { recursive: true });
 
-// Ensure upload directories exist
-fs.mkdirSync(productUploadPath, { recursive: true });
+const uploadFolders = [
+  ...new Set([
+    uploadPath,
+    path.join(__dirname, "src", "uploads"),
+    path.join(process.cwd(), "uploads"),
+  ]),
+];
 
-console.log("UPLOAD DIRECTORY:", uploadPath);
-console.log("UPLOAD DIRECTORY EXISTS:", fs.existsSync(uploadPath));
-console.log("PRODUCT DIRECTORY:", productUploadPath);
-console.log("PRODUCT DIRECTORY EXISTS:", fs.existsSync(productUploadPath));
-
-// Serve uploaded files
-app.use("/uploads", express.static(uploadPath));
-const testImage = "product-1796578537592-279535.jpg";
-
-const testImagePath = path.join(
-  productUploadPath,
-  testImage
-);
-
-console.log("================================");
-console.log("IMAGE TEST PATH:", testImagePath);
-console.log("IMAGE FILE EXISTS:", fs.existsSync(testImagePath));
-console.log("================================");
+uploadFolders.forEach((folder) => {
+  console.log("[UPLOADS]", folder, fs.existsSync(folder));
+  app.use("/uploads", express.static(folder));
+});
 
 // ======================================================
-// BANNER
+// ROUTES
 // ======================================================
 
 app.use("/api/banners", require("./src/routes/banner"));
-
-// ======================================================
-// CALL SUPPORT
-// ======================================================
-
 app.use("/api/call-support", require("./src/routes/callersupport"));
-
-// ======================================================
-// BLOG
-// ======================================================
-
 app.use("/api", require("./src/routes/blog"));
-
-// ======================================================
-// USERS
-// ======================================================
-
-const usersRouter = require("./src/routes/users");
-
-app.use("/api", usersRouter);
-
-console.log(
-  "[USERS ROUTES LOADED]",
-  usersRouter.stack
-    .filter((layer) => layer.route)
-    .map((layer) => ({
-      path: layer.route.path,
-      methods: Object.keys(layer.route.methods),
-    }))
-);
-
-// ======================================================
-// ADMIN
-// ======================================================
+app.use("/api", require("./src/routes/users"));
 
 const adminRouter = require("./src/routes/admin");
-
-const adminRoutes = adminRouter.stack
-  .filter((layer) => layer.route)
-  .map((layer) => ({
-    path: layer.route.path,
-    methods: Object.keys(layer.route.methods),
-  }));
-
-console.log("[ADMIN ROUTES LOADED]", adminRoutes);
-
-// Check master products GET route
-const masterProductRoute = adminRoutes.filter(
-  (route) =>
-    route.path === "/master-products" &&
-    route.methods.includes("get")
-);
-
-console.log(
-  "[MASTER PRODUCTS GET ROUTE]",
-  masterProductRoute.length > 0 ? "FOUND" : "NOT FOUND"
-);
-
-// Check product assignments GET route
-const assignmentGetRoute = adminRoutes.filter(
-  (route) =>
-    route.path === "/product-assignments" &&
-    route.methods.includes("get")
-);
-
-console.log(
-  "[PRODUCT ASSIGNMENT GET ROUTE]",
-  assignmentGetRoute.length > 0 ? "FOUND" : "NOT FOUND"
-);
-
-// Check product assignments POST route
-const assignmentPostRoute = adminRoutes.filter(
-  (route) =>
-    route.path === "/product-assignments" &&
-    route.methods.includes("post")
-);
-
-console.log(
-  "[PRODUCT ASSIGNMENT POST ROUTE]",
-  assignmentPostRoute.length > 0 ? "FOUND" : "NOT FOUND"
-);
-
-// Check seller product requests
-const productRequestRoute = adminRoutes.filter(
-  (route) => String(route.path).includes("product-requests")
-);
-
-console.log("[SELLER PRODUCT REQUEST ROUTES]", productRequestRoute);
-
-// Check call support routes
-console.log(
-  "[ADMIN CALL SUPPORT ROUTES]",
-  adminRoutes.filter((route) =>
-    String(route.path).includes("call-support")
-  )
-);
-
-// Mount admin router
 app.use("/admin", adminRouter);
 app.use("/api/admin", adminRouter);
 
-// ======================================================
-// SELLERS
-// ======================================================
-
-const sellersRouter = require("./src/routes/sellors");
-
-console.log(
-  "[SELLER ROUTES LOADED]",
-  sellersRouter.stack
-    .filter((layer) => layer.route)
-    .map((layer) => ({
-      path: layer.route.path,
-      methods: Object.keys(layer.route.methods),
-    }))
-);
-
-app.use("/api/sellers", sellersRouter);
-
-// ======================================================
-// KYC
-// ======================================================
-
+app.use("/api/sellers", require("./src/routes/sellors"));
 app.use("/api/kyc", require("./src/routes/kyc"));
-
-// ======================================================
-// DASHBOARD
-// ======================================================
-
 app.use("/api/dashboard", require("./src/routes/dashboard"));
-
-// ======================================================
-// ORDERS
-// ======================================================
-
 app.use("/api/order", require("./src/routes/order"));
-
-// ======================================================
-// WALLET
-// ======================================================
-
 app.use("/api/wallet", require("./src/routes/wallet"));
-
-// ======================================================
-// PAYMENT
-// ======================================================
-
 app.use("/api/payment", require("./src/routes/payment"));
 
-// ======================================================
-// PRODUCT
-// ======================================================
-
 const productRouter = require("./src/routes/product");
-
-console.log(
-  "[PRODUCT ROUTES LOADED]",
-  productRouter.stack
-    .filter((layer) => layer.route)
-    .map((layer) => ({
-      path: layer.route.path,
-      methods: Object.keys(layer.route.methods),
-    }))
-);
-
-// Singular API
 app.use("/api/product", productRouter);
-
-// Plural API compatibility
 app.use("/api/products", productRouter);
-
-console.log("[PRODUCT API] /api/product and /api/products loaded");
-
-// ======================================================
-// GST LEDGER
-// ======================================================
 
 app.use("/api/gst-ledger", require("./src/routes/gstLedger"));
 
-// ======================================================
-// CATEGORIES
-// ======================================================
-
 const categoriesRouter = require("./src/routes/categories");
-
-// Plural API
 app.use("/api/categories", categoriesRouter);
-
-// Singular API compatibility
 app.use("/api/category", categoriesRouter);
 
-console.log("[CATEGORIES API] /api/categories and /api/category loaded");
-
-// ======================================================
-// ADMIN ORDER
-// ======================================================
-
-const adminOrderRoutes = require("./src/routes/adminorder");
-
-app.use("/apiadminorder", adminOrderRoutes);
-
-console.log("[ADMIN ORDER API] /apiadminorder loaded");
-
-// ======================================================
-// SHIPGLOBAL COURIER
-// ======================================================
-
+app.use("/apiadminorder", require("./src/routes/adminorder"));
 app.use("/api/shipglobal", require("./src/routes/shipglobal"));
-
-console.log("[SHIPGLOBAL API] /api/shipglobal loaded");
-
-// ======================================================
-// SUPPORT TICKETS
-// ======================================================
-
 app.use("/api/tickets", require("./src/routes/tickets"));
-
-// ======================================================
-// SELLER WAREHOUSES
-// ======================================================
-
-app.use(
-  "/api/seller-warehouses",
-  require("./src/routes/sellerWarehouses")
-);
-
-// ======================================================
-// COURIER ROUTES
-// ======================================================
+app.use("/api/seller-warehouses", require("./src/routes/sellerWarehouses"));
 
 const courierRoutes = require("./src/routes/courier");
-
-// Singular API
 app.use("/api/courier", courierRoutes);
-
-// Plural API compatibility
 app.use("/api/couriers", courierRoutes);
 
-console.log("[COURIER API] /api/courier and /api/couriers loaded");
-
-// ======================================================
-// SELLER PRODUCTS
-// ======================================================
-
-app.use(
-  "/api/seller-products",
-  require("./src/routes/sellerproduct")
-);
-
-// ======================================================
-// VENDORS
-// ======================================================
-
+app.use("/api/seller-products", require("./src/routes/sellerproduct"));
 app.use("/api/vendors", require("./src/routes/vendors"));
 
 // ======================================================
@@ -372,59 +133,34 @@ app.get("/", (req, res) => {
 });
 
 // ======================================================
-// ERROR HANDLER
-// ======================================================
-
-app.use((err, req, res, next) => {
-  console.error("[SERVER ERROR]", err.stack || err.message);
-
-  if (res.headersSent) {
-    return next(err);
-  }
-
-  res.status(500).json({
-    success: false,
-    message: "Internal server error",
-    error:
-      process.env.NODE_ENV === "development"
-        ? err.message
-        : undefined,
-  });
-});
-
-// ======================================================
-// 404 HANDLER
+// 404 + ERROR HANDLER
 // ======================================================
 
 app.use((req, res) => {
   console.error(`[404] ${req.method} ${req.originalUrl}`);
-
   res.status(404).json({
     success: false,
     message: `Route not found: ${req.method} ${req.originalUrl}`,
   });
 });
 
+app.use((err, req, res, next) => {
+  console.error("[SERVER ERROR]", err.stack || err.message);
+  if (res.headersSent) return next(err);
+  res.status(500).json({
+    success: false,
+    message: "Internal server error",
+    error:
+      process.env.NODE_ENV === "development" ? err.message : undefined,
+  });
+});
+
 // ======================================================
-// START SERVER
+// START
 // ======================================================
 
 const PORT = process.env.PORT || 5000;
 
 app.listen(PORT, "0.0.0.0", () => {
-  console.log("--------------------------------------");
-  console.log("DROPSHY BACKEND STARTED SUCCESSFULLY");
-  console.log(`PORT: ${PORT}`);
-  console.log("ADMIN API: /admin and /api/admin");
-  console.log("MASTER PRODUCTS API: /api/admin/master-products");
-  console.log("PRODUCT ASSIGNMENT API: /api/admin/product-assignments");
-  console.log("SELLER API: /api/sellers");
-  console.log("KYC API: /api/kyc");
-  console.log("WALLET API: /api/wallet");
-  console.log("PAYMENT API: /api/payment");
-  console.log("PRODUCT API: /api/product and /api/products");
-  console.log("GST LEDGER API: /api/gst-ledger");
-  console.log("SELLER PRODUCTS API: /api/seller-products");
-  console.log("UPLOADS API: /uploads");
-  console.log("--------------------------------------");
+  console.log(`DROPSHY BACKEND STARTED ON PORT ${PORT}`);
 });
