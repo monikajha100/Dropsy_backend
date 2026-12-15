@@ -141,37 +141,13 @@ router.post("/chk_admin_login", async (req, res) => {
 
 router.get("/products", async (req, res) => {
   try {
-    let products = [];
-    let sourceTable = "admin_products";
-
-    try {
-      const [rows] = await pool.query(
-        "SELECT * FROM admin_products ORDER BY id DESC"
-      );
-      products = rows;
-    } catch (error) {
-      // Fallback only when admin_products table does not exist.
-      if (error.code !== "ER_NO_SUCH_TABLE") {
-        throw error;
-      }
-
-      console.warn(
-        "admin_products table nahi mili. products table se data fetch kar rahe hain."
-      );
-
-      sourceTable = "products";
-
-      const [rows] = await pool.query(
-        "SELECT * FROM products ORDER BY id DESC"
-      );
-
-      products = rows;
-    }
+    const [products] = await pool.query(
+      "SELECT * FROM admin_products ORDER BY id DESC"
+    );
 
     return res.status(200).json({
       success: true,
       count: products.length,
-      sourceTable,
       products,
     });
   } catch (error) {
@@ -180,8 +156,6 @@ router.get("/products", async (req, res) => {
     return res.status(500).json({
       success: false,
       message: "Products fetch nahi ho paaye.",
-      error: error.message,
-      code: error.code,
     });
   }
 });
@@ -1810,15 +1784,16 @@ router.post("/product-assignments", verifyAdmin, async (req, res) => {
 
   
     const [products] = await pool.query(
-      `SELECT id, product_name, sku, category_name,
-              subcategory_name, product_image,
-              wholesale_price, selling_price
-       FROM dropshy_seller_products
-       WHERE id = ?
-       LIMIT 1`,
-      [productId]
-    );
-
+  `SELECT id, product_name,
+          sku_code AS sku,
+          category_name, subcategory_name, product_image,
+          wholesale_price,
+          price AS selling_price
+   FROM products
+   WHERE id = ?
+   LIMIT 1`,
+  [productId]
+);
     if (!products.length) {
       return res.status(404).json({
         success: false,
