@@ -7,26 +7,27 @@ const pool = require("./pool");
 
 const router = express.Router();
 
+const MAX_IMAGES = 4;
+const MAX_FILE_SIZE = 5 * 1024 * 1024;
+
 // ======================================================
-// PRODUCT IMAGE STORAGE
+// PRODUCT IMAGE STORAGE - SAME AS SELLER PRODUCT
 // ======================================================
 
-// Same directory configured in server.js
-const uploadDir =
-  process.env.PRODUCT_UPLOAD_DIR ||
-  path.resolve(__dirname, "..", "..", "uploads", "products");
+const uploadDir = path.resolve(
+  __dirname,
+  "..",
+  "..",
+  "uploads",
+  "products"
+);
 
 fs.mkdirSync(uploadDir, { recursive: true });
 
-console.log("========== PRODUCT IMAGE STORAGE ==========");
 console.log("[PRODUCT IMAGE DIRECTORY]", uploadDir);
-console.log(
-  "[PRODUCT IMAGE DIRECTORY EXISTS]",
-  fs.existsSync(uploadDir)
-);
 
 // ======================================================
-// MULTER - MAXIMUM 4 IMAGES, 5MB EACH
+// MULTER IMAGE UPLOAD
 // ======================================================
 
 const storage = multer.diskStorage({
@@ -41,28 +42,31 @@ const storage = multer.diskStorage({
       ? ext
       : ".jpg";
 
-    cb(
-      null,
-      `product-${Date.now()}-${Math.round(Math.random() * 1000000)}${safeExt}`
-    );
+    const filename =
+      Date.now() +
+      "-" +
+      require("crypto").randomBytes(6).toString("hex") +
+      safeExt;
+
+    cb(null, filename);
   },
 });
 
 const upload = multer({
   storage,
   limits: {
-    fileSize: 5 * 1024 * 1024,
-    files: 4,
+    fileSize: MAX_FILE_SIZE,
+    files: MAX_IMAGES,
   },
   fileFilter: (req, file, cb) => {
-    const allowedMimeTypes = [
+    const allowed = [
       "image/jpeg",
       "image/png",
       "image/webp",
       "image/gif",
     ];
 
-    if (!allowedMimeTypes.includes(file.mimetype)) {
+    if (!allowed.includes(file.mimetype)) {
       return cb(
         new Error("Only JPG, JPEG, PNG, WEBP and GIF images are allowed.")
       );
@@ -130,12 +134,12 @@ function getNumber(value, fallback = 0) {
   }
 
   const number = Number(value);
-
   return Number.isFinite(number) ? number : NaN;
 }
 
 // ======================================================
 // IMAGE PATH NORMALIZATION
+// SAME FORMAT AS SELLER PRODUCT
 // ======================================================
 
 function normalizeImagePath(value) {
@@ -157,10 +161,9 @@ function normalizeImagePath(value) {
 
   imagePath = imagePath
     .split("?")[0]
-    .replace(/\\/g, "/")
-    .replace(/^\/+/, "");
+    .replace(/\\/g, "/");
 
-  let filename = path.posix.basename(imagePath);
+  const filename = path.posix.basename(imagePath);
 
   if (
     !filename ||
@@ -170,42 +173,67 @@ function normalizeImagePath(value) {
     return "";
   }
 
-  return `uploads/products/${filename}`;
+  return `/uploads/products/${filename}`;
 }
 
 // ======================================================
-// IMAGE URL GENERATOR
+// IMAGE UPLOAD PATHS
 // ======================================================
 
-function getImageUrl(req, imagePath) {
-  if (!imagePath) return null;
+function getUploadedImagePaths(files = []) {
+  return files.map(
+    (file) => `/uploads/products/${file.filename}`
+  );
+}
 
-  const publicBase = String(
-    process.env.API_PUBLIC_URL || ""
-  ).replace(/\/+$/, "");
+// ======================================================
+// GET ALL PRODUCT IMAGES
+// ======================================================
 
-  let baseUrl = publicBase;
+function getProductImages(product) {
+  if (!product) return [];
 
-  if (!baseUrl && req) {
-    const forwardedProtocol = req.get("x-forwarded-proto");
+  const savedImages = parseImageList(product.product_images);
 
-    const protocol = forwardedProtocol
-      ? forwardedProtocol.split(",")[0].trim()
-      : req.protocol;
+  const allImages = [
+    product.product_image,
+    ...savedImages,
+  ]
+    .map(normalizeImagePath)
+    .filter(Boolean);
 
-    baseUrl = `${protocol}://${req.get("host")}`;
-  }
+  return [...new Set(allImages)];
+}
 
-  if (!baseUrl) {
-    baseUrl = "https://api-backend.dropshy.in";
-  }
+// ======================================================
+// PRODUCT RESPONSE FORMAT
+// ======================================================
 
-  const encodedPath = imagePath
-    .split("/")
-    .map(encodeURIComponent)
-    .join("/");
+function formatProduct(product) {
+  if (!product) return product;
 
-  return `${baseUrl}/${encodedPath}`;
+  const images = getProductImages(product);
+
+  return {
+    ...product,
+
+    sku: product.sku_code || "",
+
+    selling_price: product.price,
+    price: product.price,
+
+    wholesale_price: product.wholesale_price ?? 0,
+
+    vendor_name: product.vendor_name || null,
+
+    product_image: images[0] || null,
+    product_images: images,
+    images,
+
+    colors: parseJSON(product.colors, []),
+    sizes: parseJSON(product.sizes, []),
+    sections: parseJSON(product.sections, []),
+  };
 }
 
 // ======================================================
@@ -220,17 +248,17 @@ function deleteOldImage(imagePath) {
   if (!normalized) return;
 
   const filename = path.basename(normalized);
-  const fullPath = path.join(uploadDir, filename);
+  const safeDirectory = path.resolve(uploadDir);
+  const fullPath = path.resolve(safeDirectory, filename);
 
-  // Ensure file stays inside uploadDir
-  if (!fullPath.startsWith(path.resolve(uploadDir) + path.sep)) {
+  if (!fullPath.startsWith(safeDirectory + path.sep)) {
     return;
   }
 
   if (fs.existsSync(fullPath)) {
-    fs.unlink(fullPath, (err) => {
-      if (err) {
-        console.error("[OLD IMAGE DELETE ERROR]", err);
+    fs.unlink(fullPath, (error) => {
+      if (error) {
+        console.error("[OLD IMAGE DELETE ERROR]", error);
       } else {
         console.log("[OLD IMAGE DELETED]", filename);
       }
@@ -239,29 +267,19 @@ function deleteOldImage(imagePath) {
 }
 
 // ======================================================
-// DELETE NEWLY UPLOADED FILES AFTER FAILED REQUEST
+// DELETE NEW UPLOADED FILES AFTER FAILED REQUEST
 // ======================================================
 
 function deleteUploadedFiles(files = []) {
   files.forEach((file) => {
     if (file?.path && fs.existsSync(file.path)) {
-      fs.unlink(file.path, (err) => {
-        if (err) {
-          console.error("[UPLOADED FILE CLEANUP ERROR]", err);
+      fs.unlink(file.path, (error) => {
+        if (error) {
+          console.error("[IMAGE CLEANUP ERROR]", error);
         }
       });
     }
   });
-}
-
-// ======================================================
-// GET UPLOADED IMAGE PATHS
-// ======================================================
-
-function getUploadedImagePaths(files = []) {
-  return files.map(
-    (file) => `uploads/products/${file.filename}`
-  );
 }
 
 // ======================================================
@@ -387,56 +405,6 @@ async function validateVendor(connection, vendorId) {
 }
 
 // ======================================================
-// PRODUCT RESPONSE FORMAT
-// ======================================================
-
-function formatProduct(product, req) {
-  if (!product) return product;
-
-  const savedImages = parseImageList(product.product_images);
-
-  const allImages = [
-    product.product_image,
-    ...savedImages,
-  ]
-    .map(normalizeImagePath)
-    .filter(Boolean);
-
-  const uniqueImages = [...new Set(allImages)];
-
-  const imageUrls = uniqueImages.map((image) =>
-    getImageUrl(req, image)
-  );
-
-  return {
-    ...product,
-
-    sku: product.sku_code || "",
-
-    selling_price: product.price,
-    price: product.price,
-
-    wholesale_price: product.wholesale_price ?? 0,
-
-    vendor_name: product.vendor_name || null,
-
-    // Relative image paths
-    product_image: uniqueImages[0] || null,
-    product_images: uniqueImages,
-    images: uniqueImages,
-
-    // Full image URLs for frontend
-    product_image_url: imageUrls[0] || null,
-    product_image_urls: imageUrls,
-    image_urls: imageUrls,
-
-    colors: parseJSON(product.colors, []),
-    sizes: parseJSON(product.sizes, []),
-    sections: parseJSON(product.sections, []),
-  };
-}
-
-// ======================================================
 // PRODUCT SELECT WITH VENDOR
 // ======================================================
 
@@ -449,7 +417,7 @@ const PRODUCT_SELECT = `
 `;
 
 // ======================================================
-// GET PRODUCTS BY CATEGORY / SUBCATEGORY
+// 1. GET PRODUCTS BY CATEGORY / SUBCATEGORY
 // GET /api/product/skus
 // ======================================================
 
@@ -457,7 +425,10 @@ router.get("/skus", async (req, res) => {
   try {
     const { category_id, subcategory_id } = req.query;
 
-    if (!subcategory_id || !/^\d+$/.test(String(subcategory_id))) {
+    if (
+      !subcategory_id ||
+      !/^\d+$/.test(String(subcategory_id))
+    ) {
       return res.status(400).json({
         success: false,
         message: "Valid subcategory_id is required",
@@ -503,9 +474,7 @@ router.get("/skus", async (req, res) => {
     return res.json({
       success: true,
       count: products.length,
-      products: products.map((product) =>
-        formatProduct(product, req)
-      ),
+      products: products.map(formatProduct),
     });
   } catch (err) {
     console.error("FETCH CATEGORY SKU ERROR:", err);
@@ -519,7 +488,7 @@ router.get("/skus", async (req, res) => {
 });
 
 // ======================================================
-// GET ALL PRODUCTS
+// 2. GET ALL PRODUCTS
 // GET /api/product
 // ======================================================
 
@@ -532,9 +501,7 @@ router.get("/", async (req, res) => {
     return res.json({
       success: true,
       count: products.length,
-      products: products.map((product) =>
-        formatProduct(product, req)
-      ),
+      products: products.map(formatProduct),
     });
   } catch (err) {
     console.error("GET PRODUCTS ERROR:", err);
@@ -547,7 +514,7 @@ router.get("/", async (req, res) => {
 });
 
 // ======================================================
-// IMAGE DIAGNOSTIC API
+// 3. IMAGE DIAGNOSTIC API
 // GET /api/product/debug/image-check
 // ======================================================
 
@@ -566,49 +533,29 @@ router.get("/debug/image-check", async (req, res) => {
     `);
 
     const results = products.map((product) => {
-      const savedImages = parseImageList(product.product_images);
+      const images = getProductImages(product);
 
-      const allImages = [
-        product.product_image,
-        ...savedImages,
-      ].filter(Boolean);
-
-      const uniqueImages = [...new Set(allImages)];
-
-      const images = uniqueImages.map((savedValue) => {
-        const normalized = normalizeImagePath(savedValue);
-        const filename = normalized
-          ? path.basename(normalized)
-          : "";
-
-        const filePath = filename
-          ? path.join(uploadDir, filename)
-          : "";
+      const checkedImages = images.map((image) => {
+        const filename = path.basename(image);
+        const filePath = path.join(uploadDir, filename);
 
         let fileExists = false;
         let fileSize = null;
 
-        if (filePath) {
-          try {
-            const stats = fs.statSync(filePath);
-            fileExists = stats.isFile();
-            fileSize = fileExists ? stats.size : null;
-          } catch {
-            fileExists = false;
-          }
+        try {
+          const stats = fs.statSync(filePath);
+          fileExists = stats.isFile();
+          fileSize = fileExists ? stats.size : null;
+        } catch {
+          fileExists = false;
         }
 
-        const imageUrl = normalized
-          ? getImageUrl(req, normalized)
-          : null;
-
         return {
-          database_value: savedValue,
-          filename: filename || null,
-          database_has_filename: !!filename,
+          database_value: image,
+          filename,
           server_file_exists: fileExists,
           file_size_bytes: fileSize,
-          image_url: imageUrl,
+          image_url: image,
         };
       });
 
@@ -616,11 +563,11 @@ router.get("/debug/image-check", async (req, res) => {
         product_id: product.id,
         product_name: product.product_name,
         primary_image_index: product.primary_image_index,
-        database_image_count: images.length,
-        server_files_found: images.filter(
+        database_image_count: checkedImages.length,
+        server_files_found: checkedImages.filter(
           (image) => image.server_file_exists
         ).length,
-        images,
+        images: checkedImages,
       };
     });
 
@@ -645,17 +592,17 @@ router.get("/debug/image-check", async (req, res) => {
 });
 
 // ======================================================
-// ADD PRODUCT
+// 4. ADD PRODUCT
 // POST /api/product
-// MULTIPART FORM DATA
-// IMAGE FIELD: product_image
+// MULTIPART FIELD: product_image
 // ======================================================
 
 router.post(
   "/",
-  upload.array("product_image", 4),
+  upload.array("product_image", MAX_IMAGES),
   async (req, res) => {
     let connection;
+    let transactionStarted = false;
 
     const uploadedFiles = req.files || [];
 
@@ -709,7 +656,10 @@ router.post(
         });
       }
 
-      if (!subcategory_id || !/^\d+$/.test(String(subcategory_id))) {
+      if (
+        !subcategory_id ||
+        !/^\d+$/.test(String(subcategory_id))
+      ) {
         deleteUploadedFiles(uploadedFiles);
 
         return res.status(400).json({
@@ -765,18 +715,17 @@ router.post(
       }
 
       connection = await pool.getConnection();
+
       await connection.beginTransaction();
+      transactionStarted = true;
 
       const vendor = await validateVendor(connection, vendor_id);
 
       if (!vendor) {
-        await connection.rollback();
-        deleteUploadedFiles(uploadedFiles);
-
-        return res.status(400).json({
-          success: false,
-          message: "Selected vendor not found or inactive",
-        });
+        throw Object.assign(
+          new Error("Selected vendor not found or inactive"),
+          { statusCode: 400 }
+        );
       }
 
       const [categoryRows] = await connection.query(
@@ -788,13 +737,10 @@ router.post(
       );
 
       if (!categoryRows.length) {
-        await connection.rollback();
-        deleteUploadedFiles(uploadedFiles);
-
-        return res.status(400).json({
-          success: false,
-          message: "Category ID not found",
-        });
+        throw Object.assign(
+          new Error("Category ID not found"),
+          { statusCode: 400 }
+        );
       }
 
       const [subcategoryRows] = await connection.query(
@@ -806,13 +752,10 @@ router.post(
       );
 
       if (!subcategoryRows.length) {
-        await connection.rollback();
-        deleteUploadedFiles(uploadedFiles);
-
-        return res.status(400).json({
-          success: false,
-          message: "Subcategory does not belong to selected category",
-        });
+        throw Object.assign(
+          new Error("Subcategory does not belong to selected category"),
+          { statusCode: 400 }
+        );
       }
 
       const actualCategoryName = categoryRows[0].category_name;
@@ -826,6 +769,7 @@ router.post(
         Number(subcategory_id)
       );
 
+      // Same image path format as seller product
       const imagePaths = getUploadedImagePaths(uploadedFiles);
       const primaryImage = imagePaths[0] || null;
 
@@ -882,6 +826,7 @@ router.post(
       );
 
       await connection.commit();
+      transactionStarted = false;
 
       console.log("[PRODUCT SAVED]", result.insertId);
       console.log("[PRODUCT IMAGE PATHS]", imagePaths);
@@ -891,13 +836,15 @@ router.post(
         message: "Product added successfully",
         sku_code: sku,
         sku,
-        product: formatProduct(savedRows[0], req),
+        product: formatProduct(savedRows[0]),
       });
     } catch (err) {
-      if (connection) {
+      if (connection && transactionStarted) {
         try {
           await connection.rollback();
-        } catch (_) {}
+        } catch (rollbackError) {
+          console.error("[PRODUCT ROLLBACK ERROR]", rollbackError);
+        }
       }
 
       deleteUploadedFiles(uploadedFiles);
@@ -911,9 +858,9 @@ router.post(
         });
       }
 
-      return res.status(500).json({
+      return res.status(err.statusCode || 500).json({
         success: false,
-        message: "Product add failed",
+        message: err.statusCode ? err.message : "Product add failed",
         error: err.message,
       });
     } finally {
@@ -923,7 +870,7 @@ router.post(
 );
 
 // ======================================================
-// GET SINGLE PRODUCT
+// 5. GET SINGLE PRODUCT
 // GET /api/product/:id
 // ======================================================
 
@@ -952,7 +899,7 @@ router.get("/:id", async (req, res) => {
 
     return res.json({
       success: true,
-      product: formatProduct(rows[0], req),
+      product: formatProduct(rows[0]),
     });
   } catch (err) {
     console.error("GET PRODUCT ERROR:", err);
@@ -965,13 +912,13 @@ router.get("/:id", async (req, res) => {
 });
 
 // ======================================================
-// UPDATE PRODUCT
+// 6. UPDATE PRODUCT
 // PUT /api/product/:id
 // ======================================================
 
 router.put(
   "/:id",
-  upload.array("product_image", 4),
+  upload.array("product_image", MAX_IMAGES),
   async (req, res) => {
     const uploadedFiles = req.files || [];
 
@@ -1014,9 +961,37 @@ router.put(
 
       for (const [frontendField, dbColumn] of Object.entries(fieldMap)) {
         if (req.body[frontendField] !== undefined) {
+          if (
+            frontendField === "product_status" &&
+            !["active", "inactive"].includes(req.body.product_status)
+          ) {
+            deleteUploadedFiles(uploadedFiles);
+
+            return res.status(400).json({
+              success: false,
+              message: "Invalid product status",
+            });
+          }
+
           sets.push(`\`${dbColumn}\` = ?`);
-          values.push(req.body[frontendField]);
+          values.push(
+            frontendField === "product_name"
+              ? String(req.body[frontendField]).trim()
+              : req.body[frontendField]
+          );
         }
+      }
+
+      if (
+        req.body.product_name !== undefined &&
+        !String(req.body.product_name).trim()
+      ) {
+        deleteUploadedFiles(uploadedFiles);
+
+        return res.status(400).json({
+          success: false,
+          message: "Product name is required",
+        });
       }
 
       if (req.body.mrp !== undefined) {
@@ -1171,18 +1146,6 @@ router.put(
         values.push(Number(req.body.vendor_id));
       }
 
-      if (
-        req.body.product_name !== undefined &&
-        !String(req.body.product_name).trim()
-      ) {
-        deleteUploadedFiles(uploadedFiles);
-
-        return res.status(400).json({
-          success: false,
-          message: "Product name is required",
-        });
-      }
-
       const nextMrp = getNumber(
         req.body.mrp !== undefined
           ? req.body.mrp
@@ -1238,16 +1201,11 @@ router.put(
           .map(normalizeImagePath)
           .filter(Boolean);
       } else {
-        finalImages = [
-          oldProduct.product_image,
-          ...parseImageList(oldProduct.product_images),
-        ]
-          .map(normalizeImagePath)
-          .filter(Boolean);
+        finalImages = getProductImages(oldProduct);
       }
 
       // ----------------------------------------------
-      // ADD NEW UPLOADED IMAGES
+      // ADD NEW IMAGES
       // ----------------------------------------------
 
       const newImagePaths = getUploadedImagePaths(uploadedFiles);
@@ -1259,7 +1217,7 @@ router.put(
         ]),
       ];
 
-      if (finalImages.length > 4) {
+      if (finalImages.length > MAX_IMAGES) {
         deleteUploadedFiles(uploadedFiles);
 
         return res.status(400).json({
@@ -1304,12 +1262,7 @@ router.put(
       // DELETE REMOVED OLD IMAGES
       // ----------------------------------------------
 
-      const oldImages = [
-        oldProduct.product_image,
-        ...parseImageList(oldProduct.product_images),
-      ]
-        .map(normalizeImagePath)
-        .filter(Boolean);
+      const oldImages = getProductImages(oldProduct);
 
       const removedImages = oldImages.filter(
         (image) => !finalImages.includes(image)
@@ -1328,7 +1281,7 @@ router.put(
       return res.json({
         success: true,
         message: "Product successfully updated",
-        product: formatProduct(updatedRows[0], req),
+        product: formatProduct(updatedRows[0]),
       });
     } catch (err) {
       deleteUploadedFiles(uploadedFiles);
@@ -1345,7 +1298,7 @@ router.put(
 );
 
 // ======================================================
-// UPDATE PRODUCT STATUS
+// 7. UPDATE PRODUCT STATUS
 // PATCH /api/product/:id/status
 // ======================================================
 
@@ -1399,12 +1352,13 @@ router.patch("/:id/status", async (req, res) => {
 });
 
 // ======================================================
-// DELETE PRODUCT
+// 8. DELETE PRODUCT
 // DELETE /api/product/:id
 // ======================================================
 
 router.delete("/:id", async (req, res) => {
   let connection;
+  let transactionStarted = false;
 
   try {
     const { id } = req.params;
@@ -1436,6 +1390,7 @@ router.delete("/:id", async (req, res) => {
     const product = products[0];
 
     await connection.beginTransaction();
+    transactionStarted = true;
 
     const [result] = await connection.query(
       "DELETE FROM products WHERE id = ?",
@@ -1444,6 +1399,7 @@ router.delete("/:id", async (req, res) => {
 
     if (!result.affectedRows) {
       await connection.rollback();
+      transactionStarted = false;
 
       return res.status(404).json({
         success: false,
@@ -1452,13 +1408,9 @@ router.delete("/:id", async (req, res) => {
     }
 
     await connection.commit();
+    transactionStarted = false;
 
-    const images = [
-      product.product_image,
-      ...parseImageList(product.product_images),
-    ]
-      .map(normalizeImagePath)
-      .filter(Boolean);
+    const images = getProductImages(product);
 
     [...new Set(images)].forEach(deleteOldImage);
 
@@ -1468,7 +1420,7 @@ router.delete("/:id", async (req, res) => {
       deleted_id: Number(id),
     });
   } catch (error) {
-    if (connection) {
+    if (connection && transactionStarted) {
       try {
         await connection.rollback();
       } catch (_) {}

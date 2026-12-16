@@ -25,28 +25,32 @@ console.log(
 );
 
 // ======================================================
-// PRODUCT IMAGE STORAGE
-// IMPORTANT: SET BEFORE REQUIRING PRODUCT ROUTE
+// COMMON IMAGE STORAGE
+// ADMIN PRODUCT + SELLER PRODUCT
 // ======================================================
 
-const uploadPath = path.join(__dirname, "uploads");
+// Backend/uploads
+const uploadPath = path.resolve(__dirname, "uploads");
 
-const productUploadPath = path.join(
+// Backend/uploads/products
+const productUploadPath = path.resolve(
   uploadPath,
   "products"
 );
 
-// Create image directory
+// Create common folders if not available
 fs.mkdirSync(productUploadPath, {
   recursive: true,
 });
 
-// Same directory used by product.js Multer
+// IMPORTANT:
+// Product route will use this same directory.
+// Set before requiring product.js or sellerproduct.js.
 process.env.PRODUCT_UPLOAD_DIR = productUploadPath;
 
-console.log("========== PRODUCT IMAGE STORAGE ==========");
-console.log("[UPLOAD PATH]", uploadPath);
-console.log("[PRODUCT UPLOAD PATH]", productUploadPath);
+console.log("========== COMMON IMAGE STORAGE ==========");
+console.log("[UPLOAD DIRECTORY]", uploadPath);
+console.log("[PRODUCT IMAGE DIRECTORY]", productUploadPath);
 console.log(
   "[PRODUCT DIRECTORY EXISTS]",
   fs.existsSync(productUploadPath)
@@ -127,9 +131,18 @@ app.use((req, res, next) => {
 });
 
 // ======================================================
-// STATIC IMAGE FETCH API
-// URL: /uploads/products/filename.jpg
+// COMMON STATIC IMAGE FETCH
+// ADMIN + SELLER PRODUCT
 // ======================================================
+
+// Database image path:
+// /uploads/products/filename.jpg
+//
+// Actual backend file:
+// backend/uploads/products/filename.jpg
+//
+// Browser URL:
+// https://api-backend.dropshy.in/uploads/products/filename.jpg
 
 app.use(
   "/uploads",
@@ -140,9 +153,8 @@ app.use(
   })
 );
 
-console.log(
-  "[PRODUCT IMAGE API READY] /uploads/products/:filename"
-);
+console.log("[IMAGE FETCH READY]");
+console.log("[IMAGE URL] /uploads/products/:filename");
 
 // ======================================================
 // BANNER
@@ -323,6 +335,9 @@ app.use(
 // PRODUCT
 // ======================================================
 
+// PRODUCT_UPLOAD_DIR is already set above.
+// product.js must use process.env.PRODUCT_UPLOAD_DIR.
+
 const productRouter = require("./src/routes/product");
 
 console.log(
@@ -338,9 +353,8 @@ console.log(
 app.use("/api/product", productRouter);
 app.use("/api/products", productRouter);
 
-console.log(
-  "[PRODUCT API] /api/product and /api/products loaded"
-);
+console.log("[PRODUCT API] /api/product and /api/products loaded");
+console.log("[PRODUCT IMAGE DIRECTORY]", productUploadPath);
 
 // ======================================================
 // GST LEDGER
@@ -420,10 +434,15 @@ console.log(
 // SELLER PRODUCTS
 // ======================================================
 
+// Seller Product uses the same uploads/products directory.
+// Its image paths are also served by the /uploads static route.
+
 app.use(
   "/api/seller-products",
   require("./src/routes/sellerproduct")
 );
+
+console.log("[SELLER PRODUCT API] /api/seller-products loaded");
 
 // ======================================================
 // VENDORS
@@ -495,16 +514,22 @@ app.listen(PORT, "0.0.0.0", () => {
   console.log("--------------------------------------");
   console.log("DROPSHY BACKEND STARTED SUCCESSFULLY");
   console.log(`PORT: ${PORT}`);
+
   console.log("ADMIN API: /admin and /api/admin");
   console.log("SELLER API: /api/sellers");
   console.log("KYC API: /api/kyc");
   console.log("WALLET API: /api/wallet");
   console.log("PAYMENT API: /api/payment");
+
   console.log("PRODUCT API: /api/product and /api/products");
-  console.log("GST LEDGER API: /api/gst-ledger");
   console.log("SELLER PRODUCTS API: /api/seller-products");
+
+  console.log("GST LEDGER API: /api/gst-ledger");
+
   console.log("UPLOADS API: /uploads");
   console.log("PRODUCT IMAGE API: /uploads/products/:filename");
+  console.log("IMAGE DIRECTORY:", productUploadPath);
+
   console.log("COURIER API: /api/courier and /api/couriers");
   console.log("--------------------------------------");
 });
