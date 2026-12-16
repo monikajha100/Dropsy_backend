@@ -8,17 +8,10 @@ const pool = require("./pool");
 const router = express.Router();
 
 // ======================================================
-// NORMAL PRODUCT IMAGE STORAGE
+// PRODUCT IMAGE STORAGE
 // ======================================================
 
-// Local backend folder:
-// C:\Dropshy_backend\uploads\products
-//
-// Hostinger deployed backend folder:
-// <backend-project>/uploads/products
-//
-// No hardcoded Hostinger public_html location.
-
+// Same directory configured in server.js
 const uploadDir =
   process.env.PRODUCT_UPLOAD_DIR ||
   path.resolve(__dirname, "..", "..", "uploads", "products");
@@ -27,10 +20,13 @@ fs.mkdirSync(uploadDir, { recursive: true });
 
 console.log("========== PRODUCT IMAGE STORAGE ==========");
 console.log("[PRODUCT IMAGE DIRECTORY]", uploadDir);
-console.log("[PRODUCT IMAGE DIRECTORY EXISTS]", fs.existsSync(uploadDir));
+console.log(
+  "[PRODUCT IMAGE DIRECTORY EXISTS]",
+  fs.existsSync(uploadDir)
+);
 
 // ======================================================
-// MULTER - MULTIPLE IMAGES (MAX 4)
+// MULTER - MAXIMUM 4 IMAGES, 5MB EACH
 // ======================================================
 
 const storage = multer.diskStorage({
@@ -41,9 +37,13 @@ const storage = multer.diskStorage({
   filename: (req, file, cb) => {
     const ext = path.extname(file.originalname).toLowerCase();
 
+    const safeExt = /^\.(jpg|jpeg|png|webp|gif)$/i.test(ext)
+      ? ext
+      : ".jpg";
+
     cb(
       null,
-      `product-${Date.now()}-${Math.round(Math.random() * 1000000)}${ext}`
+      `product-${Date.now()}-${Math.round(Math.random() * 1000000)}${safeExt}`
     );
   },
 });
@@ -55,8 +55,17 @@ const upload = multer({
     files: 4,
   },
   fileFilter: (req, file, cb) => {
-    if (!file.mimetype.startsWith("image/")) {
-      return cb(new Error("Only image files are allowed."));
+    const allowedMimeTypes = [
+      "image/jpeg",
+      "image/png",
+      "image/webp",
+      "image/gif",
+    ];
+
+    if (!allowedMimeTypes.includes(file.mimetype)) {
+      return cb(
+        new Error("Only JPG, JPEG, PNG, WEBP and GIF images are allowed.")
+      );
     }
 
     cb(null, true);
@@ -125,35 +134,129 @@ function getNumber(value, fallback = 0) {
   return Number.isFinite(number) ? number : NaN;
 }
 
+// ======================================================
+// IMAGE PATH NORMALIZATION
+// ======================================================
+
+function normalizeImagePath(value) {
+  if (!value || typeof value !== "string") {
+    return "";
+  }
+
+  let imagePath = value.trim();
+
+  if (!imagePath) return "";
+
+  try {
+    if (/^https?:\/\//i.test(imagePath)) {
+      imagePath = new URL(imagePath).pathname;
+    }
+  } catch {
+    return "";
+  }
+
+  imagePath = imagePath
+    .split("?")[0]
+    .replace(/\\/g, "/")
+    .replace(/^\/+/, "");
+
+  let filename = path.posix.basename(imagePath);
+
+  if (
+    !filename ||
+    filename === "." ||
+    filename === ".."
+  ) {
+    return "";
+  }
+
+  return `uploads/products/${filename}`;
+}
+
+// ======================================================
+// IMAGE URL GENERATOR
+// ======================================================
+
+function getImageUrl(req, imagePath) {
+  if (!imagePath) return null;
+
+  const publicBase = String(
+    process.env.API_PUBLIC_URL || ""
+  ).replace(/\/+$/, "");
+
+  let baseUrl = publicBase;
+
+  if (!baseUrl && req) {
+    const forwardedProtocol = req.get("x-forwarded-proto");
+
+    const protocol = forwardedProtocol
+      ? forwardedProtocol.split(",")[0].trim()
+      : req.protocol;
+
+    baseUrl = `${protocol}://${req.get("host")}`;
+  }
+
+  if (!baseUrl) {
+    baseUrl = "https://api-backend.dropshy.in";
+  }
+
+  const encodedPath = imagePath
+    .split("/")
+    .map(encodeURIComponent)
+    .join("/");
+
+  return `${baseUrl}/${encodedPath}`;
+}
+
+// ======================================================
+// DELETE OLD IMAGE
+// ======================================================
+
 function deleteOldImage(imagePath) {
   if (!imagePath) return;
-  if (/^https?:\/\//i.test(imagePath)) return;
 
-  const cleanPath = String(imagePath)
-    .split("?")[0]
-    .replace(/\\/g, "/");
+  const normalized = normalizeImagePath(String(imagePath));
 
-  const filename = path.basename(cleanPath);
-  if (!filename) return;
+  if (!normalized) return;
 
+  const filename = path.basename(normalized);
   const fullPath = path.join(uploadDir, filename);
+
+  // Ensure file stays inside uploadDir
+  if (!fullPath.startsWith(path.resolve(uploadDir) + path.sep)) {
+    return;
+  }
 
   if (fs.existsSync(fullPath)) {
     fs.unlink(fullPath, (err) => {
       if (err) {
-        console.error("OLD IMAGE DELETE ERROR:", err);
+        console.error("[OLD IMAGE DELETE ERROR]", err);
+      } else {
+        console.log("[OLD IMAGE DELETED]", filename);
       }
     });
   }
 }
 
+// ======================================================
+// DELETE NEWLY UPLOADED FILES AFTER FAILED REQUEST
+// ======================================================
+
 function deleteUploadedFiles(files = []) {
   files.forEach((file) => {
     if (file?.path && fs.existsSync(file.path)) {
-      fs.unlink(file.path, () => {});
+      fs.unlink(file.path, (err) => {
+        if (err) {
+          console.error("[UPLOADED FILE CLEANUP ERROR]", err);
+        }
+      });
     }
   });
 }
+
+// ======================================================
+// GET UPLOADED IMAGE PATHS
+// ======================================================
 
 function getUploadedImagePaths(files = []) {
   return files.map(
@@ -208,7 +311,6 @@ function getSubcategoryCode(subcategoryName) {
 
 // ======================================================
 // SKU GENERATOR
-// FORMAT: HWC-2-001
 // ======================================================
 
 async function generateSku(
@@ -288,7 +390,7 @@ async function validateVendor(connection, vendorId) {
 // PRODUCT RESPONSE FORMAT
 // ======================================================
 
-function formatProduct(product) {
+function formatProduct(product, req) {
   if (!product) return product;
 
   const savedImages = parseImageList(product.product_images);
@@ -297,36 +399,36 @@ function formatProduct(product) {
     product.product_image,
     ...savedImages,
   ]
-    .filter(Boolean)
-    .map((value) => {
-      if (/^https?:\/\//i.test(value)) {
-        try {
-          const url = new URL(value);
-          return url.pathname.replace(/^\/+/, "");
-        } catch {
-          return "";
-        }
-      }
-
-      return String(value)
-        .replace(/\\/g, "/")
-        .replace(/^\/+/, "");
-    })
+    .map(normalizeImagePath)
     .filter(Boolean);
 
   const uniqueImages = [...new Set(allImages)];
 
+  const imageUrls = uniqueImages.map((image) =>
+    getImageUrl(req, image)
+  );
+
   return {
     ...product,
+
     sku: product.sku_code || "",
+
     selling_price: product.price,
     price: product.price,
+
     wholesale_price: product.wholesale_price ?? 0,
+
     vendor_name: product.vendor_name || null,
 
+    // Relative image paths
     product_image: uniqueImages[0] || null,
     product_images: uniqueImages,
     images: uniqueImages,
+
+    // Full image URLs for frontend
+    product_image_url: imageUrls[0] || null,
+    product_image_urls: imageUrls,
+    image_urls: imageUrls,
 
     colors: parseJSON(product.colors, []),
     sizes: parseJSON(product.sizes, []),
@@ -372,7 +474,10 @@ router.get("/skus", async (req, res) => {
         category_name,
         subcategory_name,
         sku_code,
-        product_status
+        product_status,
+        product_image,
+        product_images,
+        primary_image_index
       FROM products
       WHERE subcategory_id = ?
     `;
@@ -398,7 +503,9 @@ router.get("/skus", async (req, res) => {
     return res.json({
       success: true,
       count: products.length,
-      products: products.map(formatProduct),
+      products: products.map((product) =>
+        formatProduct(product, req)
+      ),
     });
   } catch (err) {
     console.error("FETCH CATEGORY SKU ERROR:", err);
@@ -425,7 +532,9 @@ router.get("/", async (req, res) => {
     return res.json({
       success: true,
       count: products.length,
-      products: products.map(formatProduct),
+      products: products.map((product) =>
+        formatProduct(product, req)
+      ),
     });
   } catch (err) {
     console.error("GET PRODUCTS ERROR:", err);
@@ -444,7 +553,6 @@ router.get("/", async (req, res) => {
 
 router.get("/debug/image-check", async (req, res) => {
   try {
-    // Confirm database connection and fetch latest products.
     const [products] = await pool.query(`
       SELECT
         id,
@@ -468,26 +576,13 @@ router.get("/debug/image-check", async (req, res) => {
       const uniqueImages = [...new Set(allImages)];
 
       const images = uniqueImages.map((savedValue) => {
-        let filename = "";
+        const normalized = normalizeImagePath(savedValue);
+        const filename = normalized
+          ? path.basename(normalized)
+          : "";
 
-        try {
-          if (/^https?:\/\//i.test(savedValue)) {
-            filename = path.basename(
-              new URL(savedValue).pathname
-            );
-          } else {
-            filename = path.basename(
-              String(savedValue).replace(/\\/g, "/")
-            );
-          }
-        } catch {
-          filename = "";
-        }
-
-        const safeFilename = path.basename(filename);
-
-        const filePath = safeFilename
-          ? path.join(uploadDir, safeFilename)
+        const filePath = filename
+          ? path.join(uploadDir, filename)
           : "";
 
         let fileExists = false;
@@ -503,18 +598,17 @@ router.get("/debug/image-check", async (req, res) => {
           }
         }
 
+        const imageUrl = normalized
+          ? getImageUrl(req, normalized)
+          : null;
+
         return {
           database_value: savedValue,
-          filename: safeFilename || null,
-          database_has_filename: !!safeFilename,
+          filename: filename || null,
+          database_has_filename: !!filename,
           server_file_exists: fileExists,
           file_size_bytes: fileSize,
-          image_url: safeFilename
-            ? `/uploads/products/${encodeURIComponent(safeFilename)}`
-            : null,
-          fetch_test_url: safeFilename
-            ? `${req.protocol}://${req.get("host")}/uploads/products/${encodeURIComponent(safeFilename)}`
-            : null,
+          image_url: imageUrl,
         };
       });
 
@@ -554,253 +648,279 @@ router.get("/debug/image-check", async (req, res) => {
 // ADD PRODUCT
 // POST /api/product
 // MULTIPART FORM DATA
+// IMAGE FIELD: product_image
 // ======================================================
 
-router.post("/", upload.array("product_image", 4), async (req, res) => {
-  console.log("UPLOAD DIRECTORY:", uploadDir);
-console.log("RECEIVED FILES:", req.files);
-(req.files || []).forEach(file => {
-  console.log("IMAGE SAVED:", file.path);
-  console.log("FILE EXISTS:", fs.existsSync(file.path));
-});
-  let connection;
+router.post(
+  "/",
+  upload.array("product_image", 4),
+  async (req, res) => {
+    let connection;
 
+    const uploadedFiles = req.files || [];
 
-  const uploadedFiles = req.files || [];
+    try {
+      console.log("[PRODUCT UPLOAD DIRECTORY]", uploadDir);
+      console.log("[PRODUCT RECEIVED FILES]", uploadedFiles.length);
 
-  try {
-    const {
-      product_name,
-      category_id,
-      subcategory_id,
-      vendor_id,
-      category_name,
-      brand_name,
-      mrp,
-      product_status,
-    } = req.body;
-
-    const priceInput =
-      req.body.price !== undefined
-        ? req.body.price
-        : req.body.selling_price;
-
-    const descriptionInput =
-      req.body.description !== undefined
-        ? req.body.description
-        : req.body.product_description;
-
-    if (!String(product_name || "").trim()) {
-      return res.status(400).json({
-        success: false,
-        message: "Product name is required",
+      uploadedFiles.forEach((file) => {
+        console.log("[PRODUCT IMAGE SAVED]", file.path);
+        console.log(
+          "[PRODUCT IMAGE EXISTS]",
+          fs.existsSync(file.path)
+        );
       });
-    }
 
-    if (!category_id || !/^\d+$/.test(String(category_id))) {
-      return res.status(400).json({
-        success: false,
-        message: "Valid category is required",
-      });
-    }
-
-    if (!subcategory_id || !/^\d+$/.test(String(subcategory_id))) {
-      return res.status(400).json({
-        success: false,
-        message: "Valid subcategory ID is required for SKU generation",
-      });
-    }
-
-    if (!vendor_id || !/^\d+$/.test(String(vendor_id))) {
-      return res.status(400).json({
-        success: false,
-        message: "Please select a vendor",
-      });
-    }
-
-    const priceValue = getNumber(priceInput);
-    const wholesaleValue = getNumber(req.body.wholesale_price);
-    const mrpValue = getNumber(mrp);
-
-    const stockValue = getNumber(
-      req.body.stock_quantity !== undefined
-        ? req.body.stock_quantity
-        : req.body.stock
-    );
-
-    if (
-      !Number.isFinite(priceValue) ||
-      !Number.isFinite(wholesaleValue) ||
-      !Number.isFinite(mrpValue) ||
-      !Number.isInteger(stockValue) ||
-      priceValue < 0 ||
-      wholesaleValue < 0 ||
-      mrpValue < 0 ||
-      stockValue < 0
-    ) {
-      return res.status(400).json({
-        success: false,
-        message: "Invalid price or stock quantity",
-      });
-    }
-
-    if (mrpValue > 0 && priceValue > mrpValue) {
-      return res.status(400).json({
-        success: false,
-        message: "Selling price MRP se zyada nahi ho sakta",
-      });
-    }
-
-    connection = await pool.getConnection();
-    await connection.beginTransaction();
-
-    const vendor = await validateVendor(connection, vendor_id);
-
-    if (!vendor) {
-      await connection.rollback();
-
-      return res.status(400).json({
-        success: false,
-        message: "Selected vendor not found or inactive",
-      });
-    }
-
-    const [categoryRows] = await connection.query(
-      `SELECT id, category_name
-       FROM categories
-       WHERE id = ?
-       LIMIT 1`,
-      [Number(category_id)]
-    );
-
-    if (!categoryRows.length) {
-      await connection.rollback();
-
-      return res.status(400).json({
-        success: false,
-        message: "Category ID not found",
-      });
-    }
-
-    const [subcategoryRows] = await connection.query(
-      `SELECT id, subcategory_name, category_id
-       FROM subcategories
-       WHERE id = ? AND category_id = ?
-       LIMIT 1`,
-      [Number(subcategory_id), Number(category_id)]
-    );
-
-    if (!subcategoryRows.length) {
-      await connection.rollback();
-
-      return res.status(400).json({
-        success: false,
-        message: "Subcategory does not belong to selected category",
-      });
-    }
-
-    const actualCategoryName = categoryRows[0].category_name;
-    const actualSubcategoryName =
-      subcategoryRows[0].subcategory_name;
-
-    const sku = await generateSku(
-      connection,
-      actualCategoryName,
-      actualSubcategoryName,
-      Number(subcategory_id)
-    );
-
-    const imagePaths = getUploadedImagePaths(uploadedFiles);
-    const primaryImage = imagePaths[0] || null;
-
-    const [result] = await connection.query(
-      `INSERT INTO products (
+      const {
+        product_name,
         category_id,
         subcategory_id,
         vendor_id,
-        product_name,
-        sku_code,
-        category_name,
-        subcategory_name,
         brand_name,
-        product_description,
-        price,
-        wholesale_price,
         mrp,
-        stock_quantity,
-        product_image,
-        product_images,
-        primary_image_index,
-        colors,
-        sizes,
-        sections,
-        product_status
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        Number(category_id),
-        Number(subcategory_id),
-        Number(vendor_id),
-        String(product_name).trim(),
-        sku,
+        product_status,
+      } = req.body;
+
+      const priceInput =
+        req.body.price !== undefined
+          ? req.body.price
+          : req.body.selling_price;
+
+      const descriptionInput =
+        req.body.description !== undefined
+          ? req.body.description
+          : req.body.product_description;
+
+      if (!String(product_name || "").trim()) {
+        deleteUploadedFiles(uploadedFiles);
+
+        return res.status(400).json({
+          success: false,
+          message: "Product name is required",
+        });
+      }
+
+      if (!category_id || !/^\d+$/.test(String(category_id))) {
+        deleteUploadedFiles(uploadedFiles);
+
+        return res.status(400).json({
+          success: false,
+          message: "Valid category is required",
+        });
+      }
+
+      if (!subcategory_id || !/^\d+$/.test(String(subcategory_id))) {
+        deleteUploadedFiles(uploadedFiles);
+
+        return res.status(400).json({
+          success: false,
+          message: "Valid subcategory ID is required for SKU generation",
+        });
+      }
+
+      if (!vendor_id || !/^\d+$/.test(String(vendor_id))) {
+        deleteUploadedFiles(uploadedFiles);
+
+        return res.status(400).json({
+          success: false,
+          message: "Please select a vendor",
+        });
+      }
+
+      const priceValue = getNumber(priceInput);
+      const wholesaleValue = getNumber(req.body.wholesale_price);
+      const mrpValue = getNumber(mrp);
+
+      const stockValue = getNumber(
+        req.body.stock_quantity !== undefined
+          ? req.body.stock_quantity
+          : req.body.stock
+      );
+
+      if (
+        !Number.isFinite(priceValue) ||
+        !Number.isFinite(wholesaleValue) ||
+        !Number.isFinite(mrpValue) ||
+        !Number.isInteger(stockValue) ||
+        priceValue < 0 ||
+        wholesaleValue < 0 ||
+        mrpValue < 0 ||
+        stockValue < 0
+      ) {
+        deleteUploadedFiles(uploadedFiles);
+
+        return res.status(400).json({
+          success: false,
+          message: "Invalid price or stock quantity",
+        });
+      }
+
+      if (mrpValue > 0 && priceValue > mrpValue) {
+        deleteUploadedFiles(uploadedFiles);
+
+        return res.status(400).json({
+          success: false,
+          message: "Selling price MRP se zyada nahi ho sakta",
+        });
+      }
+
+      connection = await pool.getConnection();
+      await connection.beginTransaction();
+
+      const vendor = await validateVendor(connection, vendor_id);
+
+      if (!vendor) {
+        await connection.rollback();
+        deleteUploadedFiles(uploadedFiles);
+
+        return res.status(400).json({
+          success: false,
+          message: "Selected vendor not found or inactive",
+        });
+      }
+
+      const [categoryRows] = await connection.query(
+        `SELECT id, category_name
+         FROM categories
+         WHERE id = ?
+         LIMIT 1`,
+        [Number(category_id)]
+      );
+
+      if (!categoryRows.length) {
+        await connection.rollback();
+        deleteUploadedFiles(uploadedFiles);
+
+        return res.status(400).json({
+          success: false,
+          message: "Category ID not found",
+        });
+      }
+
+      const [subcategoryRows] = await connection.query(
+        `SELECT id, subcategory_name, category_id
+         FROM subcategories
+         WHERE id = ? AND category_id = ?
+         LIMIT 1`,
+        [Number(subcategory_id), Number(category_id)]
+      );
+
+      if (!subcategoryRows.length) {
+        await connection.rollback();
+        deleteUploadedFiles(uploadedFiles);
+
+        return res.status(400).json({
+          success: false,
+          message: "Subcategory does not belong to selected category",
+        });
+      }
+
+      const actualCategoryName = categoryRows[0].category_name;
+      const actualSubcategoryName =
+        subcategoryRows[0].subcategory_name;
+
+      const sku = await generateSku(
+        connection,
         actualCategoryName,
         actualSubcategoryName,
-        brand_name || null,
-        descriptionInput || null,
-        priceValue,
-        wholesaleValue,
-        mrpValue,
-        stockValue,
-        primaryImage,
-        JSON.stringify(imagePaths),
-        0,
-        jsonValue(req.body.colors),
-        jsonValue(req.body.sizes),
-        jsonValue(req.body.sections),
-        product_status === "inactive" ? "inactive" : "active",
-      ]
-    );
+        Number(subcategory_id)
+      );
 
-    const [savedRows] = await connection.query(
-      `${PRODUCT_SELECT} WHERE p.id = ?`,
-      [result.insertId]
-    );
+      const imagePaths = getUploadedImagePaths(uploadedFiles);
+      const primaryImage = imagePaths[0] || null;
 
-    await connection.commit();
+      const [result] = await connection.query(
+        `INSERT INTO products (
+          category_id,
+          subcategory_id,
+          vendor_id,
+          product_name,
+          sku_code,
+          category_name,
+          subcategory_name,
+          brand_name,
+          product_description,
+          price,
+          wholesale_price,
+          mrp,
+          stock_quantity,
+          product_image,
+          product_images,
+          primary_image_index,
+          colors,
+          sizes,
+          sections,
+          product_status
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          Number(category_id),
+          Number(subcategory_id),
+          Number(vendor_id),
+          String(product_name).trim(),
+          sku,
+          actualCategoryName,
+          actualSubcategoryName,
+          brand_name || null,
+          descriptionInput || null,
+          priceValue,
+          wholesaleValue,
+          mrpValue,
+          stockValue,
+          primaryImage,
+          JSON.stringify(imagePaths),
+          0,
+          jsonValue(req.body.colors),
+          jsonValue(req.body.sizes),
+          jsonValue(req.body.sections),
+          product_status === "inactive" ? "inactive" : "active",
+        ]
+      );
 
-    return res.status(201).json({
-      success: true,
-      message: "Product added successfully",
-      sku_code: sku,
-      sku,
-      product: formatProduct(savedRows[0]),
-    });
-  } catch (err) {
-    if (connection) {
-      try {
-        await connection.rollback();
-      } catch (_) {}
-    }
+      const [savedRows] = await connection.query(
+        `${PRODUCT_SELECT} WHERE p.id = ?`,
+        [result.insertId]
+      );
 
-    deleteUploadedFiles(uploadedFiles);
+      await connection.commit();
 
-    console.error("ADD PRODUCT ERROR:", err);
+      console.log("[PRODUCT SAVED]", result.insertId);
+      console.log("[PRODUCT IMAGE PATHS]", imagePaths);
 
-    if (err.code === "ER_DUP_ENTRY") {
-      return res.status(409).json({
-        success: false,
-        message: "Duplicate SKU detected. Please retry.",
+      return res.status(201).json({
+        success: true,
+        message: "Product added successfully",
+        sku_code: sku,
+        sku,
+        product: formatProduct(savedRows[0], req),
       });
-    }
+    } catch (err) {
+      if (connection) {
+        try {
+          await connection.rollback();
+        } catch (_) {}
+      }
 
-    return res.status(500).json({
-      success: false,
-      message: "Product add failed",
-      error: err.message,
-    });
-  } finally {
-    if (connection) connection.release();
+      deleteUploadedFiles(uploadedFiles);
+
+      console.error("ADD PRODUCT ERROR:", err);
+
+      if (err.code === "ER_DUP_ENTRY") {
+        return res.status(409).json({
+          success: false,
+          message: "Duplicate SKU detected. Please retry.",
+        });
+      }
+
+      return res.status(500).json({
+        success: false,
+        message: "Product add failed",
+        error: err.message,
+      });
+    } finally {
+      if (connection) connection.release();
+    }
   }
-});
+);
 
 // ======================================================
 // GET SINGLE PRODUCT
@@ -832,7 +952,7 @@ router.get("/:id", async (req, res) => {
 
     return res.json({
       success: true,
-      product: formatProduct(rows[0]),
+      product: formatProduct(rows[0], req),
     });
   } catch (err) {
     console.error("GET PRODUCT ERROR:", err);
@@ -849,333 +969,380 @@ router.get("/:id", async (req, res) => {
 // PUT /api/product/:id
 // ======================================================
 
-router.put("/:id", upload.array("product_image", 4), async (req, res) => {
-  const uploadedFiles = req.files || [];
+router.put(
+  "/:id",
+  upload.array("product_image", 4),
+  async (req, res) => {
+    const uploadedFiles = req.files || [];
 
-  try {
-    const { id } = req.params;
+    try {
+      const { id } = req.params;
 
-    if (!/^\d+$/.test(id)) {
-      deleteUploadedFiles(uploadedFiles);
+      if (!/^\d+$/.test(id)) {
+        deleteUploadedFiles(uploadedFiles);
 
-      return res.status(400).json({
-        success: false,
-        message: "Invalid product ID",
-      });
-    }
-
-    const [rows] = await pool.query(
-      "SELECT * FROM products WHERE id = ? LIMIT 1",
-      [id]
-    );
-
-    if (!rows.length) {
-      deleteUploadedFiles(uploadedFiles);
-
-      return res.status(404).json({
-        success: false,
-        message: "Product not found",
-      });
-    }
-
-    const oldProduct = rows[0];
-
-    const sets = [];
-    const values = [];
-
-    const fieldMap = {
-      product_name: "product_name",
-      brand_name: "brand_name",
-      mrp: "mrp",
-      product_status: "product_status",
-    };
-
-    for (const [frontendField, dbColumn] of Object.entries(fieldMap)) {
-      if (req.body[frontendField] !== undefined) {
-        sets.push(`\`${dbColumn}\` = ?`);
-        values.push(req.body[frontendField]);
+        return res.status(400).json({
+          success: false,
+          message: "Invalid product ID",
+        });
       }
-    }
 
-    if (
-      req.body.price !== undefined ||
-      req.body.selling_price !== undefined
-    ) {
-      const price = getNumber(
+      const [rows] = await pool.query(
+        "SELECT * FROM products WHERE id = ? LIMIT 1",
+        [id]
+      );
+
+      if (!rows.length) {
+        deleteUploadedFiles(uploadedFiles);
+
+        return res.status(404).json({
+          success: false,
+          message: "Product not found",
+        });
+      }
+
+      const oldProduct = rows[0];
+
+      const sets = [];
+      const values = [];
+
+      const fieldMap = {
+        product_name: "product_name",
+        brand_name: "brand_name",
+        product_status: "product_status",
+      };
+
+      for (const [frontendField, dbColumn] of Object.entries(fieldMap)) {
+        if (req.body[frontendField] !== undefined) {
+          sets.push(`\`${dbColumn}\` = ?`);
+          values.push(req.body[frontendField]);
+        }
+      }
+
+      if (req.body.mrp !== undefined) {
+        const mrp = getNumber(req.body.mrp);
+
+        if (!Number.isFinite(mrp) || mrp < 0) {
+          deleteUploadedFiles(uploadedFiles);
+
+          return res.status(400).json({
+            success: false,
+            message: "Invalid MRP",
+          });
+        }
+
+        sets.push("mrp = ?");
+        values.push(mrp);
+      }
+
+      if (
+        req.body.price !== undefined ||
+        req.body.selling_price !== undefined
+      ) {
+        const price = getNumber(
+          req.body.price !== undefined
+            ? req.body.price
+            : req.body.selling_price
+        );
+
+        if (!Number.isFinite(price) || price < 0) {
+          deleteUploadedFiles(uploadedFiles);
+
+          return res.status(400).json({
+            success: false,
+            message: "Invalid selling price",
+          });
+        }
+
+        sets.push("price = ?");
+        values.push(price);
+      }
+
+      if (req.body.wholesale_price !== undefined) {
+        const wholesale = getNumber(req.body.wholesale_price);
+
+        if (!Number.isFinite(wholesale) || wholesale < 0) {
+          deleteUploadedFiles(uploadedFiles);
+
+          return res.status(400).json({
+            success: false,
+            message: "Invalid wholesale price",
+          });
+        }
+
+        sets.push("wholesale_price = ?");
+        values.push(wholesale);
+      }
+
+      if (
+        req.body.stock_quantity !== undefined ||
+        req.body.stock !== undefined
+      ) {
+        const stock = getNumber(
+          req.body.stock_quantity !== undefined
+            ? req.body.stock_quantity
+            : req.body.stock
+        );
+
+        if (!Number.isInteger(stock) || stock < 0) {
+          deleteUploadedFiles(uploadedFiles);
+
+          return res.status(400).json({
+            success: false,
+            message: "Invalid stock quantity",
+          });
+        }
+
+        sets.push("stock_quantity = ?");
+        values.push(stock);
+      }
+
+      if (
+        req.body.description !== undefined ||
+        req.body.product_description !== undefined
+      ) {
+        sets.push("product_description = ?");
+        values.push(
+          req.body.description !== undefined
+            ? req.body.description
+            : req.body.product_description
+        );
+      }
+
+      if (req.body.category_id !== undefined) {
+        if (
+          req.body.category_id &&
+          !/^\d+$/.test(String(req.body.category_id))
+        ) {
+          deleteUploadedFiles(uploadedFiles);
+
+          return res.status(400).json({
+            success: false,
+            message: "Invalid category ID",
+          });
+        }
+
+        sets.push("category_id = ?");
+        values.push(req.body.category_id || null);
+      }
+
+      if (req.body.subcategory_id !== undefined) {
+        if (
+          req.body.subcategory_id &&
+          !/^\d+$/.test(String(req.body.subcategory_id))
+        ) {
+          deleteUploadedFiles(uploadedFiles);
+
+          return res.status(400).json({
+            success: false,
+            message: "Invalid subcategory ID",
+          });
+        }
+
+        sets.push("subcategory_id = ?");
+        values.push(req.body.subcategory_id || null);
+      }
+
+      if (req.body.vendor_id !== undefined) {
+        if (
+          !req.body.vendor_id ||
+          !/^\d+$/.test(String(req.body.vendor_id))
+        ) {
+          deleteUploadedFiles(uploadedFiles);
+
+          return res.status(400).json({
+            success: false,
+            message: "Please select a valid vendor",
+          });
+        }
+
+        const vendor = await validateVendor(pool, req.body.vendor_id);
+
+        if (!vendor) {
+          deleteUploadedFiles(uploadedFiles);
+
+          return res.status(400).json({
+            success: false,
+            message: "Selected vendor not found or inactive",
+          });
+        }
+
+        sets.push("vendor_id = ?");
+        values.push(Number(req.body.vendor_id));
+      }
+
+      if (
+        req.body.product_name !== undefined &&
+        !String(req.body.product_name).trim()
+      ) {
+        deleteUploadedFiles(uploadedFiles);
+
+        return res.status(400).json({
+          success: false,
+          message: "Product name is required",
+        });
+      }
+
+      const nextMrp = getNumber(
+        req.body.mrp !== undefined
+          ? req.body.mrp
+          : oldProduct.mrp
+      );
+
+      const nextPrice = getNumber(
         req.body.price !== undefined
           ? req.body.price
-          : req.body.selling_price
+          : req.body.selling_price !== undefined
+          ? req.body.selling_price
+          : oldProduct.price
       );
 
-      if (!Number.isFinite(price) || price < 0) {
-        deleteUploadedFiles(uploadedFiles);
-
-        return res.status(400).json({
-          success: false,
-          message: "Invalid selling price",
-        });
-      }
-
-      sets.push("price = ?");
-      values.push(price);
-    }
-
-    if (req.body.wholesale_price !== undefined) {
-      const wholesale = getNumber(req.body.wholesale_price);
-
-      if (!Number.isFinite(wholesale) || wholesale < 0) {
-        deleteUploadedFiles(uploadedFiles);
-
-        return res.status(400).json({
-          success: false,
-          message: "Invalid wholesale price",
-        });
-      }
-
-      sets.push("wholesale_price = ?");
-      values.push(wholesale);
-    }
-
-    if (
-      req.body.stock_quantity !== undefined ||
-      req.body.stock !== undefined
-    ) {
-      const stock = getNumber(
-        req.body.stock_quantity !== undefined
-          ? req.body.stock_quantity
-          : req.body.stock
-      );
-
-      if (!Number.isInteger(stock) || stock < 0) {
-        deleteUploadedFiles(uploadedFiles);
-
-        return res.status(400).json({
-          success: false,
-          message: "Invalid stock quantity",
-        });
-      }
-
-      sets.push("stock_quantity = ?");
-      values.push(stock);
-    }
-
-    if (
-      req.body.description !== undefined ||
-      req.body.product_description !== undefined
-    ) {
-      sets.push("product_description = ?");
-      values.push(
-        req.body.description !== undefined
-          ? req.body.description
-          : req.body.product_description
-      );
-    }
-
-    if (req.body.category_id !== undefined) {
       if (
-        req.body.category_id &&
-        !/^\d+$/.test(String(req.body.category_id))
+        !Number.isFinite(nextMrp) ||
+        !Number.isFinite(nextPrice) ||
+        nextMrp < 0 ||
+        nextPrice < 0
       ) {
         deleteUploadedFiles(uploadedFiles);
 
         return res.status(400).json({
           success: false,
-          message: "Invalid category ID",
+          message: "Invalid price or MRP",
         });
       }
 
-      sets.push("category_id = ?");
-      values.push(req.body.category_id || null);
-    }
+      if (nextMrp > 0 && nextPrice > nextMrp) {
+        deleteUploadedFiles(uploadedFiles);
 
-    if (req.body.subcategory_id !== undefined) {
+        return res.status(400).json({
+          success: false,
+          message: "Selling price MRP se zyada nahi ho sakta",
+        });
+      }
+
+      ["colors", "sizes", "sections"].forEach((field) => {
+        if (req.body[field] !== undefined) {
+          sets.push(`\`${field}\` = ?`);
+          values.push(jsonValue(req.body[field]));
+        }
+      });
+
+      // ----------------------------------------------
+      // PRESERVE EXISTING IMAGES
+      // ----------------------------------------------
+
+      let finalImages = [];
+
+      if (req.body.existing_images !== undefined) {
+        finalImages = parseImageList(req.body.existing_images)
+          .map(normalizeImagePath)
+          .filter(Boolean);
+      } else {
+        finalImages = [
+          oldProduct.product_image,
+          ...parseImageList(oldProduct.product_images),
+        ]
+          .map(normalizeImagePath)
+          .filter(Boolean);
+      }
+
+      // ----------------------------------------------
+      // ADD NEW UPLOADED IMAGES
+      // ----------------------------------------------
+
+      const newImagePaths = getUploadedImagePaths(uploadedFiles);
+
+      finalImages = [
+        ...new Set([
+          ...finalImages,
+          ...newImagePaths,
+        ]),
+      ];
+
+      if (finalImages.length > 4) {
+        deleteUploadedFiles(uploadedFiles);
+
+        return res.status(400).json({
+          success: false,
+          message: "Maximum 4 product images are allowed.",
+        });
+      }
+
       if (
-        req.body.subcategory_id &&
-        !/^\d+$/.test(String(req.body.subcategory_id))
+        req.body.existing_images !== undefined ||
+        uploadedFiles.length > 0
       ) {
+        sets.push("product_images = ?");
+        values.push(JSON.stringify(finalImages));
+
+        sets.push("product_image = ?");
+        values.push(finalImages[0] || null);
+
+        sets.push("primary_image_index = ?");
+        values.push(0);
+      }
+
+      if (!sets.length) {
         deleteUploadedFiles(uploadedFiles);
 
         return res.status(400).json({
           success: false,
-          message: "Invalid subcategory ID",
+          message: "No changes received",
         });
       }
 
-      sets.push("subcategory_id = ?");
-      values.push(req.body.subcategory_id || null);
-    }
+      values.push(id);
 
-    if (req.body.vendor_id !== undefined) {
-      if (
-        !req.body.vendor_id ||
-        !/^\d+$/.test(String(req.body.vendor_id))
-      ) {
-        deleteUploadedFiles(uploadedFiles);
-
-        return res.status(400).json({
-          success: false,
-          message: "Please select a valid vendor",
-        });
-      }
-
-      const vendor = await validateVendor(pool, req.body.vendor_id);
-
-      if (!vendor) {
-        deleteUploadedFiles(uploadedFiles);
-
-        return res.status(400).json({
-          success: false,
-          message: "Selected vendor not found or inactive",
-        });
-      }
-
-      sets.push("vendor_id = ?");
-      values.push(Number(req.body.vendor_id));
-    }
-
-    if (
-      req.body.product_name !== undefined &&
-      !String(req.body.product_name).trim()
-    ) {
-      deleteUploadedFiles(uploadedFiles);
-
-      return res.status(400).json({
-        success: false,
-        message: "Product name is required",
-      });
-    }
-
-    const nextMrp = getNumber(
-      req.body.mrp !== undefined
-        ? req.body.mrp
-        : oldProduct.mrp
-    );
-
-    const nextPrice = getNumber(
-      req.body.price !== undefined
-        ? req.body.price
-        : req.body.selling_price !== undefined
-        ? req.body.selling_price
-        : oldProduct.price
-    );
-
-    if (
-      !Number.isFinite(nextMrp) ||
-      !Number.isFinite(nextPrice) ||
-      nextMrp < 0 ||
-      nextPrice < 0
-    ) {
-      deleteUploadedFiles(uploadedFiles);
-
-      return res.status(400).json({
-        success: false,
-        message: "Invalid price or MRP",
-      });
-    }
-
-    if (nextMrp > 0 && nextPrice > nextMrp) {
-      deleteUploadedFiles(uploadedFiles);
-
-      return res.status(400).json({
-        success: false,
-        message: "Selling price MRP se zyada nahi ho sakta",
-      });
-    }
-
-    ["colors", "sizes", "sections"].forEach((field) => {
-      if (req.body[field] !== undefined) {
-        sets.push(`\`${field}\` = ?`);
-        values.push(jsonValue(req.body[field]));
-      }
-    });
-
-    // Existing images sent by frontend.
-    let finalImages = parseImageList(oldProduct.product_images);
-
-    if (!finalImages.length && oldProduct.product_image) {
-      finalImages = [oldProduct.product_image];
-    }
-
-    if (req.body.existing_images !== undefined) {
-      finalImages = parseImageList(req.body.existing_images).map((url) =>
-        String(url).replace(/^https?:\/\/[^/]+(?=\/uploads\/)/i, "")
+      await pool.query(
+        `UPDATE products
+         SET ${sets.join(", ")}
+         WHERE id = ?`,
+        values
       );
-    }
 
-    const newImagePaths = getUploadedImagePaths(uploadedFiles);
+      // ----------------------------------------------
+      // DELETE REMOVED OLD IMAGES
+      // ----------------------------------------------
 
-    finalImages = [
-      ...finalImages,
-      ...newImagePaths,
-    ].slice(0, 4);
+      const oldImages = [
+        oldProduct.product_image,
+        ...parseImageList(oldProduct.product_images),
+      ]
+        .map(normalizeImagePath)
+        .filter(Boolean);
 
-    if (
-      req.body.existing_images !== undefined ||
-      uploadedFiles.length > 0
-    ) {
-      sets.push("product_images = ?");
-      values.push(JSON.stringify(finalImages));
+      const removedImages = oldImages.filter(
+        (image) => !finalImages.includes(image)
+      );
 
-      sets.push("product_image = ?");
-      values.push(finalImages[0] || null);
+      removedImages.forEach(deleteOldImage);
 
-      sets.push("primary_image_index = ?");
-      values.push(0);
-    }
+      const [updatedRows] = await pool.query(
+        `${PRODUCT_SELECT} WHERE p.id = ? LIMIT 1`,
+        [id]
+      );
 
-    if (!sets.length) {
+      console.log("[PRODUCT UPDATED]", id);
+      console.log("[UPDATED PRODUCT IMAGES]", finalImages);
+
+      return res.json({
+        success: true,
+        message: "Product successfully updated",
+        product: formatProduct(updatedRows[0], req),
+      });
+    } catch (err) {
       deleteUploadedFiles(uploadedFiles);
 
-      return res.status(400).json({
+      console.error("UPDATE PRODUCT ERROR:", err);
+
+      return res.status(500).json({
         success: false,
-        message: "No changes received",
+        message: "Product update failed",
+        error: err.message,
       });
     }
-
-    values.push(id);
-
-    await pool.query(
-      `UPDATE products
-       SET ${sets.join(", ")}
-       WHERE id = ?`,
-      values
-    );
-
-    // Delete images removed by frontend.
-    const oldImages = parseImageList(oldProduct.product_images);
-
-    if (!oldImages.length && oldProduct.product_image) {
-      oldImages.push(oldProduct.product_image);
-    }
-
-    const removedImages = oldImages.filter(
-      (image) => !finalImages.includes(image)
-    );
-
-    removedImages.forEach(deleteOldImage);
-
-    const [updatedRows] = await pool.query(
-      `${PRODUCT_SELECT} WHERE p.id = ? LIMIT 1`,
-      [id]
-    );
-
-    return res.json({
-      success: true,
-      message: "Product successfully updated",
-      product: formatProduct(updatedRows[0]),
-    });
-  } catch (err) {
-    deleteUploadedFiles(uploadedFiles);
-
-    console.error("UPDATE PRODUCT ERROR:", err);
-
-    return res.status(500).json({
-      success: false,
-      message: "Product update failed",
-      error: err.message,
-    });
   }
-});
+);
 
 // ======================================================
 // UPDATE PRODUCT STATUS
@@ -1232,34 +1399,7 @@ router.patch("/:id/status", async (req, res) => {
 });
 
 // ======================================================
-// MULTER ERROR HANDLER
-// ======================================================
-
-router.use((err, req, res, next) => {
-  if (err instanceof multer.MulterError) {
-    return res.status(400).json({
-      success: false,
-      message:
-        err.code === "LIMIT_FILE_SIZE"
-          ? "Image 5MB se choti honi chahiye"
-          : err.code === "LIMIT_FILE_COUNT"
-          ? "Maximum 4 images allowed"
-          : err.message,
-    });
-  }
-
-  if (err) {
-    return res.status(400).json({
-      success: false,
-      message: err.message,
-    });
-  }
-
-  next();
-});
-
-// ======================================================
-// DELETE PRODUCT API
+// DELETE PRODUCT
 // DELETE /api/product/:id
 // ======================================================
 
@@ -1295,48 +1435,32 @@ router.delete("/:id", async (req, res) => {
 
     const product = products[0];
 
+    await connection.beginTransaction();
+
     const [result] = await connection.query(
       "DELETE FROM products WHERE id = ?",
       [id]
     );
 
     if (!result.affectedRows) {
+      await connection.rollback();
+
       return res.status(404).json({
         success: false,
         message: "Product not found",
       });
     }
 
-    let images = [];
+    await connection.commit();
 
-    if (product.product_image) {
-      images.push(product.product_image);
-    }
+    const images = [
+      product.product_image,
+      ...parseImageList(product.product_images),
+    ]
+      .map(normalizeImagePath)
+      .filter(Boolean);
 
-    if (product.product_images) {
-      try {
-        const parsed =
-          typeof product.product_images === "string"
-            ? JSON.parse(product.product_images)
-            : product.product_images;
-
-        if (Array.isArray(parsed)) {
-          images.push(...parsed);
-        } else if (typeof parsed === "string") {
-          images.push(parsed);
-        }
-      } catch {
-        // Ignore invalid image JSON.
-      }
-    }
-
-    [...new Set(images)].forEach((image) => {
-      try {
-        deleteOldImage(image);
-      } catch (error) {
-        console.error("Image cleanup error:", error);
-      }
-    });
+    [...new Set(images)].forEach(deleteOldImage);
 
     return res.status(200).json({
       success: true,
@@ -1344,6 +1468,12 @@ router.delete("/:id", async (req, res) => {
       deleted_id: Number(id),
     });
   } catch (error) {
+    if (connection) {
+      try {
+        await connection.rollback();
+      } catch (_) {}
+    }
+
     console.error("DELETE PRODUCT ERROR:", error);
 
     if (
@@ -1366,5 +1496,36 @@ router.delete("/:id", async (req, res) => {
     if (connection) connection.release();
   }
 });
+
+// ======================================================
+// MULTER ERROR HANDLER
+// ======================================================
+
+router.use((err, req, res, next) => {
+  if (err instanceof multer.MulterError) {
+    return res.status(400).json({
+      success: false,
+      message:
+        err.code === "LIMIT_FILE_SIZE"
+          ? "Image 5MB se choti honi chahiye"
+          : err.code === "LIMIT_FILE_COUNT"
+          ? "Maximum 4 images allowed"
+          : err.message,
+    });
+  }
+
+  if (err) {
+    return res.status(400).json({
+      success: false,
+      message: err.message,
+    });
+  }
+
+  next();
+});
+
+// ======================================================
+// EXPORT
+// ======================================================
 
 module.exports = router;

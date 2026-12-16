@@ -8,16 +8,49 @@ const cors = require("cors");
 const path = require("path");
 const fs = require("fs");
 
+const app = express();
+
+// ======================================================
+// ENVIRONMENT
+// ======================================================
+
 console.log(
   "SHIPGLOBAL USER LOADED:",
   !!process.env.SHIPGLOBAL_USERNAME
 );
+
 console.log(
   "SHIPGLOBAL PASSWORD LOADED:",
   !!process.env.SHIPGLOBAL_PASSWORD
 );
 
-const app = express();
+// ======================================================
+// PRODUCT IMAGE STORAGE
+// IMPORTANT: SET BEFORE REQUIRING PRODUCT ROUTE
+// ======================================================
+
+const uploadPath = path.join(__dirname, "uploads");
+
+const productUploadPath = path.join(
+  uploadPath,
+  "products"
+);
+
+// Create image directory
+fs.mkdirSync(productUploadPath, {
+  recursive: true,
+});
+
+// Same directory used by product.js Multer
+process.env.PRODUCT_UPLOAD_DIR = productUploadPath;
+
+console.log("========== PRODUCT IMAGE STORAGE ==========");
+console.log("[UPLOAD PATH]", uploadPath);
+console.log("[PRODUCT UPLOAD PATH]", productUploadPath);
+console.log(
+  "[PRODUCT DIRECTORY EXISTS]",
+  fs.existsSync(productUploadPath)
+);
 
 // ======================================================
 // CORS CONFIGURATION
@@ -94,52 +127,10 @@ app.use((req, res, next) => {
 });
 
 // ======================================================
-// PERMANENT IMAGE STORAGE
+// STATIC IMAGE FETCH API
+// URL: /uploads/products/filename.jpg
 // ======================================================
 
-// Permanent storage outside Hostinger deployment versions.
-// ======================================================
-// PERMANENT IMAGE STORAGE
-// ======================================================
-
-const uploadPath = path.join(__dirname, "uploads");
-
-// Permanent uploads root
-const permanentUploadsPath =
-  "/home/u392101910/domains/api-backend.dropshy.in/public_html/uploads";
-
-// Actual product images directory
-const productUploadPath = path.join(
-  permanentUploadsPath,
-  "products"
-);
-
-fs.mkdirSync(productUploadPath, { recursive: true });
-
-// product.js will save images here
-process.env.PRODUCT_UPLOAD_DIR = productUploadPath;
-
-console.log("========== PERMANENT IMAGE STORAGE ==========");
-console.log("[UPLOAD ROOT]", permanentUploadsPath);
-console.log("[PRODUCT DIRECTORY]", productUploadPath);
-console.log("[PRODUCT DIRECTORY EXISTS]", fs.existsSync(productUploadPath));
-
-// ======================================================
-// STATIC IMAGE / FILE FETCH API
-// ======================================================
-
-// URL: https://api-backend.dropshy.in/uploads/products/filename.jpg
-
-app.use(
-  "/uploads",
-  express.static(permanentUploadsPath, {
-    fallthrough: true,
-    index: false,
-    maxAge: "7d",
-  })
-);
-
-// Fallback for older uploads
 app.use(
   "/uploads",
   express.static(uploadPath, {
@@ -149,26 +140,36 @@ app.use(
   })
 );
 
-console.log("[PRODUCT IMAGE API READY] /uploads/products/:filename");
-
+console.log(
+  "[PRODUCT IMAGE API READY] /uploads/products/:filename"
+);
 
 // ======================================================
 // BANNER
 // ======================================================
 
-app.use("/api/banners", require("./src/routes/banner"));
+app.use(
+  "/api/banners",
+  require("./src/routes/banner")
+);
 
 // ======================================================
 // CALL SUPPORT
 // ======================================================
 
-app.use("/api/call-support", require("./src/routes/callersupport"));
+app.use(
+  "/api/call-support",
+  require("./src/routes/callersupport")
+);
 
 // ======================================================
 // BLOG
 // ======================================================
 
-app.use("/api", require("./src/routes/blog"));
+app.use(
+  "/api",
+  require("./src/routes/blog")
+);
 
 // ======================================================
 // USERS
@@ -240,7 +241,10 @@ const productRequestRoute = adminRoutes.filter(
   (route) => String(route.path).includes("product-requests")
 );
 
-console.log("[SELLER PRODUCT REQUEST ROUTES]", productRequestRoute);
+console.log(
+  "[SELLER PRODUCT REQUEST ROUTES]",
+  productRequestRoute
+);
 
 console.log(
   "[ADMIN CALL SUPPORT ROUTES]",
@@ -274,31 +278,46 @@ app.use("/api/sellers", sellersRouter);
 // KYC
 // ======================================================
 
-app.use("/api/kyc", require("./src/routes/kyc"));
+app.use(
+  "/api/kyc",
+  require("./src/routes/kyc")
+);
 
 // ======================================================
 // DASHBOARD
 // ======================================================
 
-app.use("/api/dashboard", require("./src/routes/dashboard"));
+app.use(
+  "/api/dashboard",
+  require("./src/routes/dashboard")
+);
 
 // ======================================================
 // ORDERS
 // ======================================================
 
-app.use("/api/order", require("./src/routes/order"));
+app.use(
+  "/api/order",
+  require("./src/routes/order")
+);
 
 // ======================================================
 // WALLET
 // ======================================================
 
-app.use("/api/wallet", require("./src/routes/wallet"));
+app.use(
+  "/api/wallet",
+  require("./src/routes/wallet")
+);
 
 // ======================================================
 // PAYMENT
 // ======================================================
 
-app.use("/api/payment", require("./src/routes/payment"));
+app.use(
+  "/api/payment",
+  require("./src/routes/payment")
+);
 
 // ======================================================
 // PRODUCT
@@ -319,13 +338,18 @@ console.log(
 app.use("/api/product", productRouter);
 app.use("/api/products", productRouter);
 
-console.log("[PRODUCT API] /api/product and /api/products loaded");
+console.log(
+  "[PRODUCT API] /api/product and /api/products loaded"
+);
 
 // ======================================================
 // GST LEDGER
 // ======================================================
 
-app.use("/api/gst-ledger", require("./src/routes/gstLedger"));
+app.use(
+  "/api/gst-ledger",
+  require("./src/routes/gstLedger")
+);
 
 // ======================================================
 // CATEGORIES
@@ -336,7 +360,9 @@ const categoriesRouter = require("./src/routes/categories");
 app.use("/api/categories", categoriesRouter);
 app.use("/api/category", categoriesRouter);
 
-console.log("[CATEGORIES API] /api/categories and /api/category loaded");
+console.log(
+  "[CATEGORIES API] /api/categories and /api/category loaded"
+);
 
 // ======================================================
 // ADMIN ORDER
@@ -352,7 +378,10 @@ console.log("[ADMIN ORDER API] /apiadminorder loaded");
 // SHIPGLOBAL
 // ======================================================
 
-app.use("/api/shipglobal", require("./src/routes/shipglobal"));
+app.use(
+  "/api/shipglobal",
+  require("./src/routes/shipglobal")
+);
 
 console.log("[SHIPGLOBAL API] /api/shipglobal loaded");
 
@@ -360,7 +389,10 @@ console.log("[SHIPGLOBAL API] /api/shipglobal loaded");
 // SUPPORT TICKETS
 // ======================================================
 
-app.use("/api/tickets", require("./src/routes/tickets"));
+app.use(
+  "/api/tickets",
+  require("./src/routes/tickets")
+);
 
 // ======================================================
 // SELLER WAREHOUSES
@@ -380,7 +412,9 @@ const courierRoutes = require("./src/routes/courier");
 app.use("/api/courier", courierRoutes);
 app.use("/api/couriers", courierRoutes);
 
-console.log("[COURIER API] /api/courier and /api/couriers loaded");
+console.log(
+  "[COURIER API] /api/courier and /api/couriers loaded"
+);
 
 // ======================================================
 // SELLER PRODUCTS
@@ -394,7 +428,11 @@ app.use(
 // ======================================================
 // VENDORS
 // ======================================================
-app.use("/api/vendors", require("./src/routes/vendors"));
+
+app.use(
+  "/api/vendors",
+  require("./src/routes/vendors")
+);
 
 // ======================================================
 // HEALTH CHECK
@@ -413,7 +451,10 @@ app.get("/", (req, res) => {
 // ======================================================
 
 app.use((err, req, res, next) => {
-  console.error("[SERVER ERROR]", err.stack || err.message);
+  console.error(
+    "[SERVER ERROR]",
+    err.stack || err.message
+  );
 
   if (res.headersSent) {
     return next(err);
@@ -434,7 +475,9 @@ app.use((err, req, res, next) => {
 // ======================================================
 
 app.use((req, res) => {
-  console.error(`[404] ${req.method} ${req.originalUrl}`);
+  console.error(
+    `[404] ${req.method} ${req.originalUrl}`
+  );
 
   res.status(404).json({
     success: false,
