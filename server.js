@@ -94,38 +94,52 @@ app.use((req, res, next) => {
 });
 
 // ======================================================
-// NORMAL UPLOAD DIRECTORY
+// PERMANENT IMAGE STORAGE
+// ======================================================
+
+// Permanent storage outside Hostinger deployment versions.
+// ======================================================
+// PERMANENT IMAGE STORAGE
 // ======================================================
 
 const uploadPath = path.join(__dirname, "uploads");
 
+// Permanent uploads root
+const permanentUploadsPath =
+  "/home/u392101910/domains/api-backend.dropshy.in/public_html/uploads";
+
+// Actual product images directory
 const productUploadPath = path.join(
-  uploadPath,
+  permanentUploadsPath,
   "products"
 );
 
-// Ensure both upload directories exist.
-fs.mkdirSync(uploadPath, { recursive: true });
 fs.mkdirSync(productUploadPath, { recursive: true });
 
-// Important:
-// product.js also uses this environment variable.
-// This ensures upload and image fetch use the SAME folder.
+// product.js will save images here
 process.env.PRODUCT_UPLOAD_DIR = productUploadPath;
 
-console.log("[UPLOAD DIRECTORY]", uploadPath);
-console.log("[PRODUCT IMAGE DIRECTORY]", productUploadPath);
+console.log("========== PERMANENT IMAGE STORAGE ==========");
+console.log("[UPLOAD ROOT]", permanentUploadsPath);
+console.log("[PRODUCT DIRECTORY]", productUploadPath);
+console.log("[PRODUCT DIRECTORY EXISTS]", fs.existsSync(productUploadPath));
 
 // ======================================================
 // STATIC IMAGE / FILE FETCH API
 // ======================================================
 
-// Product image URL:
-// https://api-backend.dropshy.in/uploads/products/filename.jpg
-//
-// Other upload URL:
-// https://api-backend.dropshy.in/uploads/filename
+// URL: https://api-backend.dropshy.in/uploads/products/filename.jpg
 
+app.use(
+  "/uploads",
+  express.static(permanentUploadsPath, {
+    fallthrough: true,
+    index: false,
+    maxAge: "7d",
+  })
+);
+
+// Fallback for older uploads
 app.use(
   "/uploads",
   express.static(uploadPath, {
@@ -135,8 +149,8 @@ app.use(
   })
 );
 
-console.log("[UPLOAD API READY] /uploads");
 console.log("[PRODUCT IMAGE API READY] /uploads/products/:filename");
+
 
 // ======================================================
 // BANNER
@@ -380,7 +394,6 @@ app.use(
 // ======================================================
 // VENDORS
 // ======================================================
-
 app.use("/api/vendors", require("./src/routes/vendors"));
 
 // ======================================================
