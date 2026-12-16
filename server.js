@@ -8,8 +8,14 @@ const cors = require("cors");
 const path = require("path");
 const fs = require("fs");
 
-console.log("SHIPGLOBAL USER LOADED:", !!process.env.SHIPGLOBAL_USERNAME);
-console.log("SHIPGLOBAL PASSWORD LOADED:", !!process.env.SHIPGLOBAL_PASSWORD);
+console.log(
+  "SHIPGLOBAL USER LOADED:",
+  !!process.env.SHIPGLOBAL_USERNAME
+);
+console.log(
+  "SHIPGLOBAL PASSWORD LOADED:",
+  !!process.env.SHIPGLOBAL_PASSWORD
+);
 
 const app = express();
 
@@ -88,112 +94,37 @@ app.use((req, res, next) => {
 });
 
 // ======================================================
-// PERMANENT PRODUCT IMAGE STORAGE
+// NORMAL UPLOAD DIRECTORY
 // ======================================================
 
-// Other uploads continue using the existing project folder.
-const uploadPath = path.resolve(__dirname, "uploads");
+const uploadPath = path.join(__dirname, "uploads");
 
-// Permanent folder outside Hostinger versioned deployments.
-const HOSTINGER_PRODUCT_DIR =
-  "/home/u392101910/domains/api-backend.dropshy.in/public_html/uploads/products";
+const productUploadPath = path.join(
+  uploadPath,
+  "products"
+);
 
-// Local Windows development folder.
-const LOCAL_PRODUCT_DIR = path.join(uploadPath, "products");
-
-// PRODUCT_UPLOAD_DIR can override the default when required.
-const productUploadPath =
-  process.env.PRODUCT_UPLOAD_DIR ||
-  (process.platform === "win32"
-    ? LOCAL_PRODUCT_DIR
-    : HOSTINGER_PRODUCT_DIR);
-
-// Create directories.
+// Ensure both upload directories exist.
 fs.mkdirSync(uploadPath, { recursive: true });
 fs.mkdirSync(productUploadPath, { recursive: true });
 
-console.log("\n========== PERMANENT IMAGE STORAGE ==========");
-console.log("SERVER ROOT:", __dirname);
-console.log("OTHER UPLOAD PATH:", uploadPath);
-console.log("PRODUCT IMAGE PATH:", productUploadPath);
-console.log("UPLOAD EXISTS:", fs.existsSync(uploadPath));
-console.log("PRODUCT FOLDER EXISTS:", fs.existsSync(productUploadPath));
+// Important:
+// product.js also uses this environment variable.
+// This ensures upload and image fetch use the SAME folder.
+process.env.PRODUCT_UPLOAD_DIR = productUploadPath;
 
-try {
-  const imageFiles = fs.readdirSync(productUploadPath);
-
-  console.log("TOTAL PRODUCT IMAGES:", imageFiles.length);
-  console.log("FIRST 10 IMAGE FILES:", imageFiles.slice(0, 10));
-} catch (error) {
-  console.error("[IMAGE DIRECTORY ERROR]", error.message);
-}
-
-const testImage = "product-1796051418150-574410.png";
-const testImagePath = path.join(productUploadPath, testImage);
-
-console.log("TEST IMAGE:", testImage);
-console.log("TEST IMAGE PATH:", testImagePath);
-console.log("TEST IMAGE EXISTS:", fs.existsSync(testImagePath));
-console.log("========== IMAGE STORAGE CHECK END ==========\n");
+console.log("[UPLOAD DIRECTORY]", uploadPath);
+console.log("[PRODUCT IMAGE DIRECTORY]", productUploadPath);
 
 // ======================================================
-// DIRECT PRODUCT IMAGE ROUTE
+// STATIC IMAGE / FILE FETCH API
 // ======================================================
 
-app.get("/uploads/products/:filename", (req, res) => {
-  try {
-    const filename = path.basename(req.params.filename);
-    const filePath = path.join(productUploadPath, filename);
-
-    console.log("[IMAGE REQUEST]", filename);
-
-    if (!fs.existsSync(filePath)) {
-      console.error("[IMAGE NOT FOUND]", filePath);
-
-      return res.status(404).json({
-        success: false,
-        message: "Product image not found",
-        filename,
-      });
-    }
-
-    const stat = fs.statSync(filePath);
-
-    if (!stat.isFile()) {
-      return res.status(404).json({
-        success: false,
-        message: "Requested image is not a file",
-        filename,
-      });
-    }
-
-    res.sendFile(filePath, (error) => {
-      if (error) {
-        console.error("[IMAGE SEND ERROR]", error.message);
-
-        if (!res.headersSent) {
-          res.status(500).json({
-            success: false,
-            message: "Unable to send product image",
-          });
-        }
-      }
-    });
-  } catch (error) {
-    console.error("[IMAGE ROUTE ERROR]", error);
-
-    if (!res.headersSent) {
-      res.status(500).json({
-        success: false,
-        message: "Product image server error",
-      });
-    }
-  }
-});
-
-// ======================================================
-// OTHER UPLOAD FILES
-// ======================================================
+// Product image URL:
+// https://api-backend.dropshy.in/uploads/products/filename.jpg
+//
+// Other upload URL:
+// https://api-backend.dropshy.in/uploads/filename
 
 app.use(
   "/uploads",
@@ -204,8 +135,8 @@ app.use(
   })
 );
 
-console.log("[PERMANENT PRODUCT IMAGE ROUTE READY]");
-console.log("[UPLOAD STATIC ROUTE READY] /uploads");
+console.log("[UPLOAD API READY] /uploads");
+console.log("[PRODUCT IMAGE API READY] /uploads/products/:filename");
 
 // ======================================================
 // BANNER

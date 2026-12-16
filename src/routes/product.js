@@ -1,3 +1,4 @@
+
 const express = require("express");
 const multer = require("multer");
 const path = require("path");
@@ -7,33 +8,26 @@ const pool = require("./pool");
 const router = express.Router();
 
 // ======================================================
-// PERMANENT PRODUCT IMAGE STORAGE
+// NORMAL PRODUCT IMAGE STORAGE
 // ======================================================
 
-const HOSTINGER_PRODUCT_DIR =
-  "/home/u392101910/domains/api-backend.dropshy.in/public_html/uploads/products";
+// Local backend folder:
+// C:\Dropshy_backend\uploads\products
+//
+// Hostinger deployed backend folder:
+// <backend-project>/uploads/products
+//
+// No hardcoded Hostinger public_html location.
 
-const LOCAL_PRODUCT_DIR = path.resolve(
-  __dirname,
-  "..",
-  "..",
-  "uploads",
-  "products"
-);
-
-// Hostinger Linux = permanent folder
-// Windows local = project uploads folder
 const uploadDir =
   process.env.PRODUCT_UPLOAD_DIR ||
-  (process.platform === "win32"
-    ? LOCAL_PRODUCT_DIR
-    : HOSTINGER_PRODUCT_DIR);
+  path.resolve(__dirname, "..", "..", "uploads", "products");
 
 fs.mkdirSync(uploadDir, { recursive: true });
 
 console.log("========== PRODUCT IMAGE STORAGE ==========");
-console.log("[PRODUCT IMAGE STORAGE]", uploadDir);
-console.log("[PRODUCT IMAGE STORAGE EXISTS]", fs.existsSync(uploadDir));
+console.log("[PRODUCT IMAGE DIRECTORY]", uploadDir);
+console.log("[PRODUCT IMAGE DIRECTORY EXISTS]", fs.existsSync(uploadDir));
 
 // ======================================================
 // MULTER - MULTIPLE IMAGES (MAX 4)
@@ -166,6 +160,7 @@ function getUploadedImagePaths(files = []) {
     (file) => `uploads/products/${file.filename}`
   );
 }
+
 // ======================================================
 // CATEGORY CODE
 // ======================================================
@@ -216,7 +211,6 @@ function getSubcategoryCode(subcategoryName) {
 // FORMAT: HWC-2-001
 // ======================================================
 
-
 async function generateSku(
   connection,
   categoryName,
@@ -226,7 +220,6 @@ async function generateSku(
   const categoryCode = getCategoryCode(categoryName);
   const subcategoryCode = getSubcategoryCode(subcategoryName);
 
-  // Subcategory ID removed from SKU
   const prefix = `${categoryCode}${subcategoryCode}-`;
 
   const [rows] = await connection.query(
@@ -295,10 +288,6 @@ async function validateVendor(connection, vendorId) {
 // PRODUCT RESPONSE FORMAT
 // ======================================================
 
-// ======================================================
-// PRODUCT RESPONSE FORMAT
-// ======================================================
-
 function formatProduct(product) {
   if (!product) return product;
 
@@ -344,6 +333,7 @@ function formatProduct(product) {
     sections: parseJSON(product.sections, []),
   };
 }
+
 // ======================================================
 // PRODUCT SELECT WITH VENDOR
 // ======================================================
@@ -448,6 +438,119 @@ router.get("/", async (req, res) => {
 });
 
 // ======================================================
+// IMAGE DIAGNOSTIC API
+// GET /api/product/debug/image-check
+// ======================================================
+
+router.get("/debug/image-check", async (req, res) => {
+  try {
+    // Confirm database connection and fetch latest products.
+    const [products] = await pool.query(`
+      SELECT
+        id,
+        product_name,
+        product_image,
+        product_images,
+        primary_image_index
+      FROM products
+      ORDER BY id DESC
+      LIMIT 10
+    `);
+
+    const results = products.map((product) => {
+      const savedImages = parseImageList(product.product_images);
+
+      const allImages = [
+        product.product_image,
+        ...savedImages,
+      ].filter(Boolean);
+
+      const uniqueImages = [...new Set(allImages)];
+
+      const images = uniqueImages.map((savedValue) => {
+        let filename = "";
+
+        try {
+          if (/^https?:\/\//i.test(savedValue)) {
+            filename = path.basename(
+              new URL(savedValue).pathname
+            );
+          } else {
+            filename = path.basename(
+              String(savedValue).replace(/\\/g, "/")
+            );
+          }
+        } catch {
+          filename = "";
+        }
+
+        const safeFilename = path.basename(filename);
+
+        const filePath = safeFilename
+          ? path.join(uploadDir, safeFilename)
+          : "";
+
+        let fileExists = false;
+        let fileSize = null;
+
+        if (filePath) {
+          try {
+            const stats = fs.statSync(filePath);
+            fileExists = stats.isFile();
+            fileSize = fileExists ? stats.size : null;
+          } catch {
+            fileExists = false;
+          }
+        }
+
+        return {
+          database_value: savedValue,
+          filename: safeFilename || null,
+          database_has_filename: !!safeFilename,
+          server_file_exists: fileExists,
+          file_size_bytes: fileSize,
+          image_url: safeFilename
+            ? `/uploads/products/${encodeURIComponent(safeFilename)}`
+            : null,
+          fetch_test_url: safeFilename
+            ? `${req.protocol}://${req.get("host")}/uploads/products/${encodeURIComponent(safeFilename)}`
+            : null,
+        };
+      });
+
+      return {
+        product_id: product.id,
+        product_name: product.product_name,
+        primary_image_index: product.primary_image_index,
+        database_image_count: images.length,
+        server_files_found: images.filter(
+          (image) => image.server_file_exists
+        ).length,
+        images,
+      };
+    });
+
+    return res.json({
+      success: true,
+      database_connected: true,
+      products_found: products.length,
+      image_storage_directory_exists: fs.existsSync(uploadDir),
+      image_storage_directory: uploadDir,
+      products: results,
+    });
+  } catch (error) {
+    console.error("[IMAGE DIAGNOSTIC ERROR]", error);
+
+    return res.status(500).json({
+      success: false,
+      database_connected: false,
+      message: "Product image diagnostic failed",
+      error: error.message,
+    });
+  }
+});
+
+// ======================================================
 // ADD PRODUCT
 // POST /api/product
 // MULTIPART FORM DATA
@@ -511,6 +614,7 @@ router.post("/", upload.array("product_image", 4), async (req, res) => {
     const priceValue = getNumber(priceInput);
     const wholesaleValue = getNumber(req.body.wholesale_price);
     const mrpValue = getNumber(mrp);
+
     const stockValue = getNumber(
       req.body.stock_quantity !== undefined
         ? req.body.stock_quantity
@@ -543,7 +647,6 @@ router.post("/", upload.array("product_image", 4), async (req, res) => {
     connection = await pool.getConnection();
     await connection.beginTransaction();
 
-    // Validate vendor
     const vendor = await validateVendor(connection, vendor_id);
 
     if (!vendor) {
@@ -555,7 +658,6 @@ router.post("/", upload.array("product_image", 4), async (req, res) => {
       });
     }
 
-    // Validate category
     const [categoryRows] = await connection.query(
       `SELECT id, category_name
        FROM categories
@@ -573,7 +675,6 @@ router.post("/", upload.array("product_image", 4), async (req, res) => {
       });
     }
 
-    // Validate subcategory
     const [subcategoryRows] = await connection.query(
       `SELECT id, subcategory_name, category_id
        FROM subcategories
@@ -789,7 +890,6 @@ router.put("/:id", upload.array("product_image", 4), async (req, res) => {
       }
     }
 
-    // Accept both price field names
     if (
       req.body.price !== undefined ||
       req.body.selling_price !== undefined
@@ -813,7 +913,6 @@ router.put("/:id", upload.array("product_image", 4), async (req, res) => {
       values.push(price);
     }
 
-    // Wholesale price
     if (req.body.wholesale_price !== undefined) {
       const wholesale = getNumber(req.body.wholesale_price);
 
@@ -830,7 +929,6 @@ router.put("/:id", upload.array("product_image", 4), async (req, res) => {
       values.push(wholesale);
     }
 
-    // Stock
     if (
       req.body.stock_quantity !== undefined ||
       req.body.stock !== undefined
@@ -854,7 +952,6 @@ router.put("/:id", upload.array("product_image", 4), async (req, res) => {
       values.push(stock);
     }
 
-    // Description
     if (
       req.body.description !== undefined ||
       req.body.product_description !== undefined
@@ -867,7 +964,6 @@ router.put("/:id", upload.array("product_image", 4), async (req, res) => {
       );
     }
 
-    // Category and subcategory
     if (req.body.category_id !== undefined) {
       if (
         req.body.category_id &&
@@ -902,7 +998,6 @@ router.put("/:id", upload.array("product_image", 4), async (req, res) => {
       values.push(req.body.subcategory_id || null);
     }
 
-    // Vendor
     if (req.body.vendor_id !== undefined) {
       if (
         !req.body.vendor_id ||
@@ -931,7 +1026,6 @@ router.put("/:id", upload.array("product_image", 4), async (req, res) => {
       values.push(Number(req.body.vendor_id));
     }
 
-    // Validate product name
     if (
       req.body.product_name !== undefined &&
       !String(req.body.product_name).trim()
@@ -981,7 +1075,6 @@ router.put("/:id", upload.array("product_image", 4), async (req, res) => {
       });
     }
 
-    // Colors, sizes and sections
     ["colors", "sizes", "sections"].forEach((field) => {
       if (req.body[field] !== undefined) {
         sets.push(`\`${field}\` = ?`);
@@ -990,7 +1083,6 @@ router.put("/:id", upload.array("product_image", 4), async (req, res) => {
     });
 
     // Existing images sent by frontend.
-    // If omitted, old images remain unchanged.
     let finalImages = parseImageList(oldProduct.product_images);
 
     if (!finalImages.length && oldProduct.product_image) {
@@ -998,10 +1090,10 @@ router.put("/:id", upload.array("product_image", 4), async (req, res) => {
     }
 
     if (req.body.existing_images !== undefined) {
-  finalImages = parseImageList(req.body.existing_images).map((url) =>
-    url.replace(/^https?:\/\/[^/]+(?=\/uploads\/)/i, "")
-  );
-}
+      finalImages = parseImageList(req.body.existing_images).map((url) =>
+        String(url).replace(/^https?:\/\/[^/]+(?=\/uploads\/)/i, "")
+      );
+    }
 
     const newImagePaths = getUploadedImagePaths(uploadedFiles);
 
@@ -1042,7 +1134,7 @@ router.put("/:id", upload.array("product_image", 4), async (req, res) => {
       values
     );
 
-    // Delete images removed by frontend
+    // Delete images removed by frontend.
     const oldImages = parseImageList(oldProduct.product_images);
 
     if (!oldImages.length && oldProduct.product_image) {
@@ -1165,12 +1257,11 @@ router.use((err, req, res, next) => {
 // ======================================================
 
 router.delete("/:id", async (req, res) => {
-  const connection = await pool.getConnection();
+  let connection;
 
   try {
     const { id } = req.params;
 
-    // Validate product ID
     if (!/^\d+$/.test(String(id))) {
       return res.status(400).json({
         success: false,
@@ -1178,7 +1269,8 @@ router.delete("/:id", async (req, res) => {
       });
     }
 
-    // Check whether product exists
+    connection = await pool.getConnection();
+
     const [products] = await connection.query(
       `SELECT id, product_image, product_images
        FROM products
@@ -1196,7 +1288,6 @@ router.delete("/:id", async (req, res) => {
 
     const product = products[0];
 
-    // Delete product from database
     const [result] = await connection.query(
       "DELETE FROM products WHERE id = ?",
       [id]
@@ -1209,7 +1300,6 @@ router.delete("/:id", async (req, res) => {
       });
     }
 
-    // Delete product images after successful DB deletion
     let images = [];
 
     if (product.product_image) {
@@ -1229,27 +1319,23 @@ router.delete("/:id", async (req, res) => {
           images.push(parsed);
         }
       } catch {
-        // Ignore invalid image JSON
+        // Ignore invalid image JSON.
       }
     }
 
-    // Use existing image cleanup helper if available
-    if (typeof deleteOldImage === "function") {
-      [...new Set(images)].forEach((image) => {
-        try {
-          deleteOldImage(image);
-        } catch (error) {
-          console.error("Image cleanup error:", error);
-        }
-      });
-    }
+    [...new Set(images)].forEach((image) => {
+      try {
+        deleteOldImage(image);
+      } catch (error) {
+        console.error("Image cleanup error:", error);
+      }
+    });
 
     return res.status(200).json({
       success: true,
       message: "Product deleted successfully",
       deleted_id: Number(id),
     });
-
   } catch (error) {
     console.error("DELETE PRODUCT ERROR:", error);
 
@@ -1269,9 +1355,9 @@ router.delete("/:id", async (req, res) => {
       message: "Product deletion failed",
       error: error.message,
     });
-
   } finally {
-    connection.release();
+    if (connection) connection.release();
   }
 });
+
 module.exports = router;
