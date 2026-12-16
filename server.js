@@ -25,45 +25,47 @@ console.log(
 );
 
 // ======================================================
-// COMMON IMAGE STORAGE
-// ADMIN PRODUCT + SELLER PRODUCT
+// PERMANENT PRODUCT IMAGE STORAGE
+// ADMIN + SELLER
 // ======================================================
 
+// Existing non-product uploads directory.
 const uploadPath = path.resolve(__dirname, "uploads");
 
+// Permanent directory outside Hostinger version folders.
 const productUploadPath = path.resolve(
-  uploadPath,
-  "products"
-);
-
-// Create common directories
-fs.mkdirSync(productUploadPath, {
-  recursive: true,
-});
-
-// Both product routes must use this same directory.
-process.env.PRODUCT_UPLOAD_DIR = productUploadPath;
-
-console.log("========== COMMON IMAGE STORAGE ==========");
-console.log("[UPLOAD DIRECTORY]", uploadPath);
-console.log("[PRODUCT IMAGE DIRECTORY]", productUploadPath);
-console.log(
-  "[UPLOAD DIRECTORY EXISTS]",
-  fs.existsSync(uploadPath)
-);
-console.log(
-  "[PRODUCT DIRECTORY EXISTS]",
-  fs.existsSync(productUploadPath)
+  "/home/u392101910/domains/api-backend.dropshy.in/public_html/product-storage"
 );
 
 try {
+  fs.mkdirSync(productUploadPath, {
+    recursive: true,
+  });
+
+  fs.accessSync(
+    productUploadPath,
+    fs.constants.R_OK | fs.constants.W_OK
+  );
+
+  console.log("========== PERMANENT IMAGE STORAGE ==========");
+  console.log("[PRODUCT IMAGE DIRECTORY]", productUploadPath);
+  console.log(
+    "[PRODUCT DIRECTORY EXISTS]",
+    fs.existsSync(productUploadPath)
+  );
+  console.log("[PRODUCT DIRECTORY WRITABLE]", true);
+
   const imageFiles = fs.readdirSync(productUploadPath);
 
   console.log("[TOTAL PRODUCT IMAGE FILES]", imageFiles.length);
   console.log("[SAMPLE IMAGE FILES]", imageFiles.slice(0, 10));
 } catch (error) {
-  console.error("[IMAGE DIRECTORY ERROR]", error.message);
+  console.error("[PRODUCT STORAGE ERROR]", error.message);
+  throw error;
 }
+
+// Set before loading product and seller product routes.
+process.env.PRODUCT_UPLOAD_DIR = productUploadPath;
 
 // ======================================================
 // CORS CONFIGURATION
@@ -141,19 +143,27 @@ app.use((req, res, next) => {
 });
 
 // ======================================================
-// COMMON STATIC IMAGE FETCH
-// ADMIN + SELLER PRODUCT
+// PERMANENT PRODUCT IMAGE FETCH
+// ADMIN + SELLER
 // ======================================================
 
-// Database image path:
-// uploads/products/filename.jpg
+// Database image URL:
+// /uploads/products/filename.jpg
 //
-// Browser URL:
-// https://api-backend.dropshy.in/uploads/products/filename.jpg
-//
-// Actual file:
-// Backend/uploads/products/filename.jpg
+// Actual permanent file:
+// public_html/product-storage/filename.jpg
 
+app.use(
+  "/uploads/products",
+  express.static(productUploadPath, {
+    fallthrough: true,
+    index: false,
+    maxAge: "7d",
+    dotfiles: "deny",
+  })
+);
+
+// Preserve other existing uploads.
 app.use(
   "/uploads",
   express.static(uploadPath, {
@@ -164,9 +174,9 @@ app.use(
   })
 );
 
-console.log("[IMAGE FETCH READY]");
-console.log("[IMAGE DIRECTORY]", productUploadPath);
-console.log("[IMAGE URL] /uploads/products/:filename");
+console.log("[PERMANENT PRODUCT IMAGE FETCH READY]");
+console.log("[PRODUCT IMAGE DIRECTORY]", productUploadPath);
+console.log("[PRODUCT IMAGE URL] /uploads/products/:filename");
 
 // ======================================================
 // PRODUCT IMAGE DEBUG
@@ -191,10 +201,9 @@ app.get("/api/debug/product-image/:filename", (req, res) => {
     if (!exists) {
       return res.status(404).json({
         success: false,
-        message: "Product image not found in upload directory",
+        message: "Product image not found in permanent storage",
         filename,
         imagePath,
-        uploadPath,
         productUploadPath,
         directoryExists: fs.existsSync(productUploadPath),
       });
@@ -204,12 +213,12 @@ app.get("/api/debug/product-image/:filename", (req, res) => {
 
     return res.status(200).json({
       success: true,
-      message: "Product image found",
+      message: "Product image found in permanent storage",
       filename,
       imagePath,
       fileSize: stats.size,
       isFile: stats.isFile(),
-      imageUrl: `/uploads/products/${filename}`,
+      imageUrl: `/uploads/products/${encodeURIComponent(filename)}`,
     });
   } catch (error) {
     console.error("[PRODUCT IMAGE DEBUG ERROR]", error);
@@ -401,7 +410,6 @@ app.use(
 // ======================================================
 
 // PRODUCT_UPLOAD_DIR was set before requiring product.js.
-// product.js must use process.env.PRODUCT_UPLOAD_DIR.
 
 const productRouter = require("./src/routes/product");
 
@@ -499,8 +507,8 @@ console.log(
 // SELLER PRODUCTS
 // ======================================================
 
-// Seller Product must use the same uploads/products directory.
-// Its images are served through the common /uploads static route.
+// sellerproduct.js must use:
+// process.env.PRODUCT_UPLOAD_DIR
 
 app.use(
   "/api/seller-products",
@@ -527,6 +535,7 @@ app.get("/", (req, res) => {
     success: true,
     message: "Dropshy Backend is running",
     port: process.env.PORT || 5000,
+    productImageStorage: productUploadPath,
   });
 });
 
@@ -597,7 +606,7 @@ app.listen(PORT, "0.0.0.0", () => {
     "PRODUCT IMAGE DEBUG: /api/debug/product-image/:filename"
   );
 
-  console.log("IMAGE DIRECTORY:", productUploadPath);
+  console.log("PERMANENT IMAGE DIRECTORY:", productUploadPath);
 
   console.log("COURIER API: /api/courier and /api/couriers");
   console.log("--------------------------------------");
