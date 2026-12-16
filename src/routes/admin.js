@@ -142,8 +142,8 @@ router.post("/chk_admin_login", async (req, res) => {
 router.get("/products", async (req, res) => {
   try {
     const [products] = await pool.query(
-      "SELECT * FROM admin_products ORDER BY id DESC"
-    );
+  "SELECT * FROM products ORDER BY id DESC"
+);
 
     return res.status(200).json({
       success: true,
@@ -1708,11 +1708,11 @@ router.patch(
 
 async function getMasterProducts(req, res) {
   try {
-    const [products] = await pool.query(`
-      SELECT *
-      FROM admin_products
-      ORDER BY id DESC
-    `);
+   const [products] = await pool.query(`
+  SELECT *
+  FROM products
+  ORDER BY id DESC
+`);
 
     return res.status(200).json({
       success: true,
