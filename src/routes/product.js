@@ -557,7 +557,14 @@ router.get("/debug/image-check", async (req, res) => {
 // ======================================================
 
 router.post("/", upload.array("product_image", 4), async (req, res) => {
+  console.log("UPLOAD DIRECTORY:", uploadDir);
+console.log("RECEIVED FILES:", req.files);
+(req.files || []).forEach(file => {
+  console.log("IMAGE SAVED:", file.path);
+  console.log("FILE EXISTS:", fs.existsSync(file.path));
+});
   let connection;
+
 
   const uploadedFiles = req.files || [];
 
