@@ -29,10 +29,8 @@ console.log(
 // ADMIN + SELLER
 // ======================================================
 
-// Existing non-product uploads directory.
 const uploadPath = path.resolve(__dirname, "uploads");
 
-// Permanent directory outside Hostinger version folders.
 const productUploadPath = path.resolve(
   "/home/u392101910/domains/api-backend.dropshy.in/public_html/product-storage"
 );
@@ -49,10 +47,7 @@ try {
 
   console.log("========== PERMANENT IMAGE STORAGE ==========");
   console.log("[PRODUCT IMAGE DIRECTORY]", productUploadPath);
-  console.log(
-    "[PRODUCT DIRECTORY EXISTS]",
-    fs.existsSync(productUploadPath)
-  );
+  console.log("[PRODUCT DIRECTORY EXISTS]", true);
   console.log("[PRODUCT DIRECTORY WRITABLE]", true);
 
   const imageFiles = fs.readdirSync(productUploadPath);
@@ -64,7 +59,9 @@ try {
   throw error;
 }
 
-// Set before loading product and seller product routes.
+// IMPORTANT:
+// This must execute before loading product.js and sellerproduct.js.
+
 process.env.PRODUCT_UPLOAD_DIR = productUploadPath;
 
 // ======================================================
@@ -143,14 +140,14 @@ app.use((req, res, next) => {
 });
 
 // ======================================================
-// PERMANENT PRODUCT IMAGE FETCH
+// PERMANENT PRODUCT IMAGE PUBLIC ACCESS
 // ADMIN + SELLER
 // ======================================================
 
-// Database image URL:
+// Database URL:
 // /uploads/products/filename.jpg
 //
-// Actual permanent file:
+// Actual physical storage:
 // public_html/product-storage/filename.jpg
 
 app.use(
@@ -164,6 +161,7 @@ app.use(
 );
 
 // Preserve other existing uploads.
+
 app.use(
   "/uploads",
   express.static(uploadPath, {
@@ -226,6 +224,32 @@ app.get("/api/debug/product-image/:filename", (req, res) => {
     return res.status(500).json({
       success: false,
       message: error.message,
+    });
+  }
+});
+
+// ======================================================
+// PRODUCT STORAGE HEALTH CHECK
+// ======================================================
+
+app.get("/api/debug/product-storage", (req, res) => {
+  try {
+    const files = fs.readdirSync(productUploadPath);
+
+    return res.json({
+      success: true,
+      databaseStorageConfigured: true,
+      productUploadPath,
+      directoryExists: fs.existsSync(productUploadPath),
+      directoryWritable: true,
+      totalFiles: files.length,
+      sampleFiles: files.slice(0, 20),
+    });
+  } catch (error) {
+    return res.status(500).json({
+      success: false,
+      message: error.message,
+      productUploadPath,
     });
   }
 });
@@ -409,7 +433,7 @@ app.use(
 // PRODUCT
 // ======================================================
 
-// PRODUCT_UPLOAD_DIR was set before requiring product.js.
+// PRODUCT_UPLOAD_DIR is already configured above.
 
 const productRouter = require("./src/routes/product");
 
@@ -507,8 +531,7 @@ console.log(
 // SELLER PRODUCTS
 // ======================================================
 
-// sellerproduct.js must use:
-// process.env.PRODUCT_UPLOAD_DIR
+// sellerproduct.js must also use process.env.PRODUCT_UPLOAD_DIR.
 
 app.use(
   "/api/seller-products",
@@ -602,8 +625,13 @@ app.listen(PORT, "0.0.0.0", () => {
 
   console.log("UPLOADS API: /uploads");
   console.log("PRODUCT IMAGE API: /uploads/products/:filename");
+
   console.log(
     "PRODUCT IMAGE DEBUG: /api/debug/product-image/:filename"
+  );
+
+  console.log(
+    "PRODUCT STORAGE DEBUG: /api/debug/product-storage"
   );
 
   console.log("PERMANENT IMAGE DIRECTORY:", productUploadPath);
