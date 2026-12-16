@@ -3,6 +3,7 @@ const express = require("express");
 const multer = require("multer");
 const path = require("path");
 const fs = require("fs");
+const crypto = require("crypto");
 const pool = require("./pool");
 
 const router = express.Router();
@@ -11,23 +12,34 @@ const MAX_IMAGES = 4;
 const MAX_FILE_SIZE = 5 * 1024 * 1024;
 
 // ======================================================
-// PRODUCT IMAGE STORAGE - SAME AS SELLER PRODUCT
+// COMMON PRODUCT IMAGE DIRECTORY
+// ADMIN + SELLER
 // ======================================================
 
+// server.js sets PRODUCT_UPLOAD_DIR before loading this route.
+// Fallback is backend/uploads/products.
+
 const uploadDir = path.resolve(
-  __dirname,
-  "..",
-  "..",
-  "uploads",
-  "products"
+  process.env.PRODUCT_UPLOAD_DIR ||
+    path.join(__dirname, "..", "..", "uploads", "products")
 );
 
 fs.mkdirSync(uploadDir, { recursive: true });
 
+console.log("========== PRODUCT IMAGE STORAGE ==========");
 console.log("[PRODUCT IMAGE DIRECTORY]", uploadDir);
+console.log("[PRODUCT DIRECTORY EXISTS]", fs.existsSync(uploadDir));
+
+try {
+  const files = fs.readdirSync(uploadDir);
+  console.log("[PRODUCT IMAGE FILE COUNT]", files.length);
+  console.log("[PRODUCT IMAGE SAMPLE]", files.slice(0, 10));
+} catch (error) {
+  console.error("[PRODUCT DIRECTORY ERROR]", error.message);
+}
 
 // ======================================================
-// MULTER IMAGE UPLOAD
+// MULTER STORAGE
 // ======================================================
 
 const storage = multer.diskStorage({
@@ -45,7 +57,7 @@ const storage = multer.diskStorage({
     const filename =
       Date.now() +
       "-" +
-      require("crypto").randomBytes(6).toString("hex") +
+      crypto.randomBytes(6).toString("hex") +
       safeExt;
 
     cb(null, filename);
@@ -68,7 +80,9 @@ const upload = multer({
 
     if (!allowed.includes(file.mimetype)) {
       return cb(
-        new Error("Only JPG, JPEG, PNG, WEBP and GIF images are allowed.")
+        new Error(
+          "Only JPG, JPEG, PNG, WEBP and GIF images are allowed."
+        )
       );
     }
 
@@ -100,20 +114,39 @@ function parseImageList(value) {
   const parsed = parseJSON(value, []);
 
   if (Array.isArray(parsed)) {
-    return parsed.filter(
-      (item) => typeof item === "string" && item.trim()
-    );
+    return parsed
+      .map((item) => {
+        if (typeof item === "string") return item;
+
+        if (item && typeof item === "object") {
+          return (
+            item.image_url ||
+            item.url ||
+            item.image ||
+            item.path ||
+            item.src ||
+            ""
+          );
+        }
+
+        return "";
+      })
+      .filter(Boolean);
   }
 
   if (typeof parsed === "string" && parsed.trim()) {
-    return [parsed];
+    return [parsed.trim()];
   }
 
   return [];
 }
 
 function jsonValue(value, fallback = []) {
-  if (value === undefined || value === null || value === "") {
+  if (
+    value === undefined ||
+    value === null ||
+    value === ""
+  ) {
     return JSON.stringify(fallback);
   }
 
@@ -134,12 +167,12 @@ function getNumber(value, fallback = 0) {
   }
 
   const number = Number(value);
+
   return Number.isFinite(number) ? number : NaN;
 }
 
 // ======================================================
 // IMAGE PATH NORMALIZATION
-// SAME FORMAT AS SELLER PRODUCT
 // ======================================================
 
 function normalizeImagePath(value) {
@@ -151,16 +184,19 @@ function normalizeImagePath(value) {
 
   if (!imagePath) return "";
 
-  try {
-    if (/^https?:\/\//i.test(imagePath)) {
+  // Handle full URLs.
+  if (/^https?:\/\//i.test(imagePath)) {
+    try {
       imagePath = new URL(imagePath).pathname;
+    } catch {
+      return "";
     }
-  } catch {
-    return "";
   }
 
+  // Handle Windows paths.
   imagePath = imagePath
     .split("?")[0]
+    .split("#")[0]
     .replace(/\\/g, "/");
 
   const filename = path.posix.basename(imagePath);
@@ -173,7 +209,8 @@ function normalizeImagePath(value) {
     return "";
   }
 
-  return `/uploads/products/${filename}`;
+  // Only use the common product image URL.
+  return `/uploads/products/${encodeURIComponent(filename)}`;
 }
 
 // ======================================================
@@ -182,7 +219,8 @@ function normalizeImagePath(value) {
 
 function getUploadedImagePaths(files = []) {
   return files.map(
-    (file) => `/uploads/products/${file.filename}`
+    (file) =>
+      `/uploads/products/${encodeURIComponent(file.filename)}`
   );
 }
 
@@ -228,6 +266,10 @@ function formatProduct(product) {
 
     product_image: images[0] || null,
     product_images: images,
+
+    product_image_url: images[0] || null,
+    product_image_urls: images,
+    image_urls: images,
     images,
 
     colors: parseJSON(product.colors, []),
@@ -373,6 +415,7 @@ async function generateSku(
     if (!duplicate.length) break;
 
     nextNumber++;
+
     sku = `${prefix}${String(nextNumber).padStart(3, "0")}`;
   }
 
@@ -514,7 +557,7 @@ router.get("/", async (req, res) => {
 });
 
 // ======================================================
-// 3. IMAGE DIAGNOSTIC API
+// 3. IMAGE DIAGNOSTIC
 // GET /api/product/debug/image-check
 // ======================================================
 
@@ -536,7 +579,10 @@ router.get("/debug/image-check", async (req, res) => {
       const images = getProductImages(product);
 
       const checkedImages = images.map((image) => {
-        const filename = path.basename(image);
+        const filename = path.basename(
+          decodeURIComponent(image)
+        );
+
         const filePath = path.join(uploadDir, filename);
 
         let fileExists = false;
@@ -544,6 +590,7 @@ router.get("/debug/image-check", async (req, res) => {
 
         try {
           const stats = fs.statSync(filePath);
+
           fileExists = stats.isFile();
           fileSize = fileExists ? stats.size : null;
         } catch {
@@ -594,7 +641,6 @@ router.get("/debug/image-check", async (req, res) => {
 // ======================================================
 // 4. ADD PRODUCT
 // POST /api/product
-// MULTIPART FIELD: product_image
 // ======================================================
 
 router.post(
@@ -612,10 +658,7 @@ router.post(
 
       uploadedFiles.forEach((file) => {
         console.log("[PRODUCT IMAGE SAVED]", file.path);
-        console.log(
-          "[PRODUCT IMAGE EXISTS]",
-          fs.existsSync(file.path)
-        );
+        console.log("[PRODUCT IMAGE EXISTS]", fs.existsSync(file.path));
       });
 
       const {
@@ -769,7 +812,6 @@ router.post(
         Number(subcategory_id)
       );
 
-      // Same image path format as seller product
       const imagePaths = getUploadedImagePaths(uploadedFiles);
       const primaryImage = imagePaths[0] || null;
 
@@ -974,6 +1016,7 @@ router.put(
           }
 
           sets.push(`\`${dbColumn}\` = ?`);
+
           values.push(
             frontendField === "product_name"
               ? String(req.body[frontendField]).trim()
@@ -1077,6 +1120,7 @@ router.put(
         req.body.product_description !== undefined
       ) {
         sets.push("product_description = ?");
+
         values.push(
           req.body.description !== undefined
             ? req.body.description
@@ -1190,10 +1234,7 @@ router.put(
         }
       });
 
-      // ----------------------------------------------
-      // PRESERVE EXISTING IMAGES
-      // ----------------------------------------------
-
+      // Keep old images unless existing_images is supplied.
       let finalImages = [];
 
       if (req.body.existing_images !== undefined) {
@@ -1204,10 +1245,7 @@ router.put(
         finalImages = getProductImages(oldProduct);
       }
 
-      // ----------------------------------------------
-      // ADD NEW IMAGES
-      // ----------------------------------------------
-
+      // Add newly uploaded images.
       const newImagePaths = getUploadedImagePaths(uploadedFiles);
 
       finalImages = [
@@ -1258,10 +1296,7 @@ router.put(
         values
       );
 
-      // ----------------------------------------------
-      // DELETE REMOVED OLD IMAGES
-      // ----------------------------------------------
-
+      // Delete images removed from the product.
       const oldImages = getProductImages(oldProduct);
 
       const removedImages = oldImages.filter(
@@ -1467,6 +1502,8 @@ router.use((err, req, res, next) => {
   }
 
   if (err) {
+    console.error("[PRODUCT ROUTER ERROR]", err);
+
     return res.status(400).json({
       success: false,
       message: err.message,

@@ -29,32 +29,41 @@ console.log(
 // ADMIN PRODUCT + SELLER PRODUCT
 // ======================================================
 
-// Backend/uploads
 const uploadPath = path.resolve(__dirname, "uploads");
 
-// Backend/uploads/products
 const productUploadPath = path.resolve(
   uploadPath,
   "products"
 );
 
-// Create common folders if not available
+// Create common directories
 fs.mkdirSync(productUploadPath, {
   recursive: true,
 });
 
-// IMPORTANT:
-// Product route will use this same directory.
-// Set before requiring product.js or sellerproduct.js.
+// Both product routes must use this same directory.
 process.env.PRODUCT_UPLOAD_DIR = productUploadPath;
 
 console.log("========== COMMON IMAGE STORAGE ==========");
 console.log("[UPLOAD DIRECTORY]", uploadPath);
 console.log("[PRODUCT IMAGE DIRECTORY]", productUploadPath);
 console.log(
+  "[UPLOAD DIRECTORY EXISTS]",
+  fs.existsSync(uploadPath)
+);
+console.log(
   "[PRODUCT DIRECTORY EXISTS]",
   fs.existsSync(productUploadPath)
 );
+
+try {
+  const imageFiles = fs.readdirSync(productUploadPath);
+
+  console.log("[TOTAL PRODUCT IMAGE FILES]", imageFiles.length);
+  console.log("[SAMPLE IMAGE FILES]", imageFiles.slice(0, 10));
+} catch (error) {
+  console.error("[IMAGE DIRECTORY ERROR]", error.message);
+}
 
 // ======================================================
 // CORS CONFIGURATION
@@ -77,6 +86,7 @@ const corsOptions = {
     }
 
     console.error("[CORS BLOCKED]", origin);
+
     return callback(new Error("Not allowed by CORS"));
   },
 
@@ -136,13 +146,13 @@ app.use((req, res, next) => {
 // ======================================================
 
 // Database image path:
-// /uploads/products/filename.jpg
-//
-// Actual backend file:
-// backend/uploads/products/filename.jpg
+// uploads/products/filename.jpg
 //
 // Browser URL:
 // https://api-backend.dropshy.in/uploads/products/filename.jpg
+//
+// Actual file:
+// Backend/uploads/products/filename.jpg
 
 app.use(
   "/uploads",
@@ -150,11 +160,66 @@ app.use(
     fallthrough: true,
     index: false,
     maxAge: "7d",
+    dotfiles: "deny",
   })
 );
 
 console.log("[IMAGE FETCH READY]");
+console.log("[IMAGE DIRECTORY]", productUploadPath);
 console.log("[IMAGE URL] /uploads/products/:filename");
+
+// ======================================================
+// PRODUCT IMAGE DEBUG
+// ======================================================
+
+app.get("/api/debug/product-image/:filename", (req, res) => {
+  try {
+    const filename = path.basename(req.params.filename);
+
+    const imagePath = path.join(
+      productUploadPath,
+      filename
+    );
+
+    const exists = fs.existsSync(imagePath);
+
+    console.log("========== PRODUCT IMAGE DEBUG ==========");
+    console.log("[FILENAME]", filename);
+    console.log("[IMAGE PATH]", imagePath);
+    console.log("[FILE EXISTS]", exists);
+
+    if (!exists) {
+      return res.status(404).json({
+        success: false,
+        message: "Product image not found in upload directory",
+        filename,
+        imagePath,
+        uploadPath,
+        productUploadPath,
+        directoryExists: fs.existsSync(productUploadPath),
+      });
+    }
+
+    const stats = fs.statSync(imagePath);
+
+    return res.status(200).json({
+      success: true,
+      message: "Product image found",
+      filename,
+      imagePath,
+      fileSize: stats.size,
+      isFile: stats.isFile(),
+      imageUrl: `/uploads/products/${filename}`,
+    });
+  } catch (error) {
+    console.error("[PRODUCT IMAGE DEBUG ERROR]", error);
+
+    return res.status(500).json({
+      success: false,
+      message: error.message,
+    });
+  }
+});
 
 // ======================================================
 // BANNER
@@ -335,7 +400,7 @@ app.use(
 // PRODUCT
 // ======================================================
 
-// PRODUCT_UPLOAD_DIR is already set above.
+// PRODUCT_UPLOAD_DIR was set before requiring product.js.
 // product.js must use process.env.PRODUCT_UPLOAD_DIR.
 
 const productRouter = require("./src/routes/product");
@@ -434,8 +499,8 @@ console.log(
 // SELLER PRODUCTS
 // ======================================================
 
-// Seller Product uses the same uploads/products directory.
-// Its image paths are also served by the /uploads static route.
+// Seller Product must use the same uploads/products directory.
+// Its images are served through the common /uploads static route.
 
 app.use(
   "/api/seller-products",
@@ -528,6 +593,10 @@ app.listen(PORT, "0.0.0.0", () => {
 
   console.log("UPLOADS API: /uploads");
   console.log("PRODUCT IMAGE API: /uploads/products/:filename");
+  console.log(
+    "PRODUCT IMAGE DEBUG: /api/debug/product-image/:filename"
+  );
+
   console.log("IMAGE DIRECTORY:", productUploadPath);
 
   console.log("COURIER API: /api/courier and /api/couriers");
