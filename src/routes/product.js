@@ -1,94 +1,17 @@
 
 const express = require("express");
-const multer = require("multer");
 const path = require("path");
 const fs = require("fs");
-const crypto = require("crypto");
-const pool = require("./pool");
+const pool = require("../config/database");
+const logger = require("../config/logger");
+const {
+  upload,
+  uploadDir,
+  MAX_IMAGES,
+  MulterError,
+} = require("../middleware/fileUpload/adminProductUpload");
 
 const router = express.Router();
-
-const MAX_IMAGES = 4;
-const MAX_FILE_SIZE = 5 * 1024 * 1024;
-
-// ======================================================
-// COMMON PRODUCT IMAGE DIRECTORY
-// ADMIN + SELLER
-// ======================================================
-
-// server.js sets PRODUCT_UPLOAD_DIR before loading this route.
-// Fallback is backend/uploads/products.
-
-const uploadDir = path.resolve(
-  process.env.PRODUCT_UPLOAD_DIR ||
-    path.join(__dirname, "..", "..", "uploads", "products")
-);
-
-fs.mkdirSync(uploadDir, { recursive: true });
-
-console.log("========== PRODUCT IMAGE STORAGE ==========");
-console.log("[PRODUCT IMAGE DIRECTORY]", uploadDir);
-console.log("[PRODUCT DIRECTORY EXISTS]", fs.existsSync(uploadDir));
-
-try {
-  const files = fs.readdirSync(uploadDir);
-  console.log("[PRODUCT IMAGE FILE COUNT]", files.length);
-  console.log("[PRODUCT IMAGE SAMPLE]", files.slice(0, 10));
-} catch (error) {
-  console.error("[PRODUCT DIRECTORY ERROR]", error.message);
-}
-
-// ======================================================
-// MULTER STORAGE
-// ======================================================
-
-const storage = multer.diskStorage({
-  destination: (req, file, cb) => {
-    cb(null, uploadDir);
-  },
-
-  filename: (req, file, cb) => {
-    const ext = path.extname(file.originalname).toLowerCase();
-
-    const safeExt = /^\.(jpg|jpeg|png|webp|gif)$/i.test(ext)
-      ? ext
-      : ".jpg";
-
-    const filename =
-      Date.now() +
-      "-" +
-      crypto.randomBytes(6).toString("hex") +
-      safeExt;
-
-    cb(null, filename);
-  },
-});
-
-const upload = multer({
-  storage,
-  limits: {
-    fileSize: MAX_FILE_SIZE,
-    files: MAX_IMAGES,
-  },
-  fileFilter: (req, file, cb) => {
-    const allowed = [
-      "image/jpeg",
-      "image/png",
-      "image/webp",
-      "image/gif",
-    ];
-
-    if (!allowed.includes(file.mimetype)) {
-      return cb(
-        new Error(
-          "Only JPG, JPEG, PNG, WEBP and GIF images are allowed."
-        )
-      );
-    }
-
-    cb(null, true);
-  },
-});
 
 // ======================================================
 // COMMON HELPERS
@@ -300,9 +223,12 @@ function deleteOldImage(imagePath) {
   if (fs.existsSync(fullPath)) {
     fs.unlink(fullPath, (error) => {
       if (error) {
-        console.error("[OLD IMAGE DELETE ERROR]", error);
+        logger.error(
+          { err: error, filename },
+          "Deleting old product image failed"
+        );
       } else {
-        console.log("[OLD IMAGE DELETED]", filename);
+        logger.info({ filename }, "Old product image deleted");
       }
     });
   }
@@ -317,7 +243,10 @@ function deleteUploadedFiles(files = []) {
     if (file?.path && fs.existsSync(file.path)) {
       fs.unlink(file.path, (error) => {
         if (error) {
-          console.error("[IMAGE CLEANUP ERROR]", error);
+          logger.error(
+            { err: error, filename: file.filename },
+            "Uploaded product image cleanup failed"
+          );
         }
       });
     }
@@ -520,7 +449,7 @@ router.get("/skus", async (req, res) => {
       products: products.map(formatProduct),
     });
   } catch (err) {
-    console.error("FETCH CATEGORY SKU ERROR:", err);
+    logger.error({ err }, "Fetching category SKU failed");
 
     return res.status(500).json({
       success: false,
@@ -547,7 +476,7 @@ router.get("/", async (req, res) => {
       products: products.map(formatProduct),
     });
   } catch (err) {
-    console.error("GET PRODUCTS ERROR:", err);
+    logger.error({ err }, "Fetching products failed");
 
     return res.status(500).json({
       success: false,
@@ -627,7 +556,7 @@ router.get("/debug/image-check", async (req, res) => {
       products: results,
     });
   } catch (error) {
-    console.error("[IMAGE DIAGNOSTIC ERROR]", error);
+    logger.error({ err: error }, "Product image diagnostic failed");
 
     return res.status(500).json({
       success: false,
@@ -653,12 +582,16 @@ router.post(
     const uploadedFiles = req.files || [];
 
     try {
-      console.log("[PRODUCT UPLOAD DIRECTORY]", uploadDir);
-      console.log("[PRODUCT RECEIVED FILES]", uploadedFiles.length);
+      logger.info(
+        { receivedFiles: uploadedFiles.length },
+        "Product image upload started"
+      );
 
       uploadedFiles.forEach((file) => {
-        console.log("[PRODUCT IMAGE SAVED]", file.path);
-        console.log("[PRODUCT IMAGE EXISTS]", fs.existsSync(file.path));
+        logger.info(
+          { filename: file.filename, exists: fs.existsSync(file.path) },
+          "Product image stored"
+        );
       });
 
       const {
@@ -870,8 +803,10 @@ router.post(
       await connection.commit();
       transactionStarted = false;
 
-      console.log("[PRODUCT SAVED]", result.insertId);
-      console.log("[PRODUCT IMAGE PATHS]", imagePaths);
+      logger.info(
+        { productId: result.insertId, imageCount: imagePaths.length },
+        "Product created"
+      );
 
       return res.status(201).json({
         success: true,
@@ -885,13 +820,13 @@ router.post(
         try {
           await connection.rollback();
         } catch (rollbackError) {
-          console.error("[PRODUCT ROLLBACK ERROR]", rollbackError);
+          logger.error({ err: rollbackError }, "Product rollback failed");
         }
       }
 
       deleteUploadedFiles(uploadedFiles);
 
-      console.error("ADD PRODUCT ERROR:", err);
+      logger.error({ err }, "Product creation failed");
 
       if (err.code === "ER_DUP_ENTRY") {
         return res.status(409).json({
@@ -944,7 +879,7 @@ router.get("/:id", async (req, res) => {
       product: formatProduct(rows[0]),
     });
   } catch (err) {
-    console.error("GET PRODUCT ERROR:", err);
+    logger.error({ err }, "Fetching product failed");
 
     return res.status(500).json({
       success: false,
@@ -1310,8 +1245,10 @@ router.put(
         [id]
       );
 
-      console.log("[PRODUCT UPDATED]", id);
-      console.log("[UPDATED PRODUCT IMAGES]", finalImages);
+      logger.info(
+        { productId: id, imageCount: finalImages.length },
+        "Product updated"
+      );
 
       return res.json({
         success: true,
@@ -1321,7 +1258,7 @@ router.put(
     } catch (err) {
       deleteUploadedFiles(uploadedFiles);
 
-      console.error("UPDATE PRODUCT ERROR:", err);
+      logger.error({ err }, "Product update failed");
 
       return res.status(500).json({
         success: false,
@@ -1376,7 +1313,7 @@ router.patch("/:id/status", async (req, res) => {
       product_status,
     });
   } catch (err) {
-    console.error("PRODUCT STATUS ERROR:", err);
+    logger.error({ err }, "Product status update failed");
 
     return res.status(500).json({
       success: false,
@@ -1461,7 +1398,7 @@ router.delete("/:id", async (req, res) => {
       } catch (_) {}
     }
 
-    console.error("DELETE PRODUCT ERROR:", error);
+    logger.error({ err: error }, "Product deletion failed");
 
     if (
       error.code === "ER_ROW_IS_REFERENCED_2" ||
@@ -1489,7 +1426,7 @@ router.delete("/:id", async (req, res) => {
 // ======================================================
 
 router.use((err, req, res, next) => {
-  if (err instanceof multer.MulterError) {
+  if (err instanceof MulterError) {
     return res.status(400).json({
       success: false,
       message:
@@ -1502,7 +1439,7 @@ router.use((err, req, res, next) => {
   }
 
   if (err) {
-    console.error("[PRODUCT ROUTER ERROR]", err);
+    logger.error({ err }, "Product route failed");
 
     return res.status(400).json({
       success: false,

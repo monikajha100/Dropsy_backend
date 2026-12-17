@@ -2,7 +2,8 @@ const express = require("express");
 const crypto = require("crypto");
 const Razorpay = require("razorpay");
 const jwt = require("jsonwebtoken");
-const pool = require("./pool");
+const pool = require("../config/database");
+const logger = require("../config/logger");
 
 const router = express.Router();
 
@@ -15,7 +16,7 @@ const KEY_SECRET = process.env.RAZORPAY_KEY_SECRET;
 const JWT_SECRET = process.env.JWT_SECRET;
 
 if (!JWT_SECRET) {
-  console.warn("WARNING: JWT_SECRET is missing. Admin routes are disabled.");
+  logger.warn("JWT_SECRET is missing. Admin routes are disabled.");
 }
 
 const PACKAGE_VALIDITY_DAYS = 365;
@@ -251,7 +252,7 @@ async function authenticateSeller(req, res, next) {
     req.sellerId = sessions[0].seller_id;
     next();
   } catch (error) {
-    console.error("SELLER AUTH ERROR:", error);
+    logger.error({ err: error }, "Seller authentication failed");
 
     return res.status(500).json({
       success: false,
@@ -294,7 +295,7 @@ function authenticateAdmin(req, res, next) {
     req.admin = decoded;
     next();
   } catch (error) {
-    console.error("ADMIN AUTH ERROR:", error.message);
+    logger.error({ err: error }, "Admin authentication failed");
 
     return res.status(401).json({
       success: false,
@@ -404,7 +405,7 @@ router.post("/pay", async (req, res) => {
       currency: order.currency,
     });
   } catch (error) {
-    console.error("REGISTRATION ORDER ERROR:", error);
+    logger.error({ err: error }, "Registration order failed");
 
     return res.status(500).json({
       success: false,
@@ -597,11 +598,11 @@ router.post("/payment-success", async (req, res) => {
       try {
         await connection.rollback();
       } catch (rollbackError) {
-        console.error("REGISTRATION ROLLBACK ERROR:", rollbackError);
+        logger.error({ err: rollbackError }, "Registration rollback failed");
       }
     }
 
-    console.error("PAYMENT VERIFICATION ERROR:", error);
+    logger.error({ err: error }, "Payment verification failed");
 
     return res.status(500).json({
       success: false,
@@ -856,7 +857,7 @@ router.get("/package/plans", authenticateSeller, async (req, res) => {
       data: grouped,
     });
   } catch (error) {
-    console.error("PACKAGE PLANS ERROR:", error);
+    logger.error({ err: error }, "Fetching package plans failed");
 
     return res.status(500).json({
       success: false,
@@ -919,7 +920,7 @@ router.get("/my-package", authenticateSeller, async (req, res) => {
       data: currentPackage,
     });
   } catch (error) {
-    console.error("MY PACKAGE ERROR:", error);
+    logger.error({ err: error }, "Fetching seller package failed");
 
     return res.status(500).json({
       success: false,
@@ -983,7 +984,7 @@ router.get("/my-packages", authenticateSeller, async (req, res) => {
       packages,
     });
   } catch (error) {
-    console.error("MY PACKAGES ERROR:", error);
+    logger.error({ err: error }, "Fetching seller packages failed");
 
     return res.status(500).json({
       success: false,
@@ -1139,7 +1140,7 @@ router.get("/package/quotes", authenticateSeller, async (req, res) => {
       quotes,
     });
   } catch (error) {
-    console.error("PACKAGE QUOTES ERROR:", error);
+    logger.error({ err: error }, "Fetching package quotes failed");
 
     return res.status(500).json({
       success: false,
@@ -1498,11 +1499,11 @@ if (wallet.status !== "active") {
         try {
           await connection.rollback();
         } catch (rollbackError) {
-          console.error("PACKAGE WALLET ROLLBACK ERROR:", rollbackError);
+          logger.error({ err: rollbackError }, "Package wallet rollback failed");
         }
       }
 
-      console.error("PACKAGE WALLET PURCHASE ERROR:", error);
+      logger.error({ err: error }, "Package wallet purchase failed");
 
       return res.status(500).json({
         success: false,
@@ -1563,7 +1564,7 @@ function requirePackagePlan(allowedPlans = [], allowedTypes = []) {
 
       next();
     } catch (error) {
-      console.error("PACKAGE GATE ERROR:", error);
+      logger.error({ err: error }, "Package authorization failed");
 
       return res.status(500).json({
         success: false,
@@ -1707,7 +1708,7 @@ router.get("/passbook", authenticateSeller, async (req, res) => {
       transactions,
     });
   } catch (error) {
-    console.error("SELLER PASSBOOK API ERROR:", error);
+    logger.error({ err: error }, "Seller passbook request failed");
 
     return res.status(500).json({
       success: false,
@@ -1769,7 +1770,7 @@ router.post(
         currency: order.currency,
       });
     } catch (error) {
-      console.error("WALLET RECHARGE ORDER ERROR:", error);
+      logger.error({ err: error }, "Wallet recharge order failed");
 
       return res.status(500).json({
         success: false,
@@ -1989,11 +1990,11 @@ router.post(
         try {
           await connection.rollback();
         } catch (rollbackError) {
-          console.error("RECHARGE ROLLBACK ERROR:", rollbackError);
+          logger.error({ err: rollbackError }, "Recharge rollback failed");
         }
       }
 
-      console.error("WALLET RECHARGE VERIFY ERROR:", error);
+      logger.error({ err: error }, "Wallet recharge verification failed");
 
       return res.status(500).json({
         success: false,
@@ -2044,7 +2045,7 @@ router.get(
         data: sellers,
       });
     } catch (error) {
-      console.error("ADMIN WALLET SELLERS ERROR:", error);
+      logger.error({ err: error }, "Fetching admin wallet sellers failed");
 
       return res.status(500).json({
         success: false,
@@ -2208,7 +2209,7 @@ router.get(
         transactions,
       });
     } catch (error) {
-      console.error("ADMIN PASSBOOK API ERROR:", error);
+      logger.error({ err: error }, "Admin passbook request failed");
 
       return res.status(500).json({
         success: false,
@@ -2407,11 +2408,11 @@ router.post(
         try {
           await connection.rollback();
         } catch (rollbackError) {
-          console.error("ADMIN WALLET ROLLBACK ERROR:", rollbackError);
+          logger.error({ err: rollbackError }, "Admin wallet rollback failed");
         }
       }
 
-      console.error("ADMIN WALLET ADJUST ERROR:", error);
+      logger.error({ err: error }, "Admin wallet adjustment failed");
 
       return res.status(500).json({
         success: false,
@@ -2499,10 +2500,7 @@ router.get(
         data: packages,
       });
     } catch (error) {
-      console.error(
-        "[ADMIN PACKAGE HISTORY ERROR]",
-        error
-      );
+      logger.error({ err: error }, "Fetching admin package history failed");
 
       return res.status(500).json({
         success: false,

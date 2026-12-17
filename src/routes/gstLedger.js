@@ -1,13 +1,17 @@
 
 const express = require("express");
 const router = express.Router();
-const pool = require("./pool");
+const pool = require("../config/database");
+const logger = require("../config/logger");
 
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
-const multer = require("multer");
 const jwt = require("jsonwebtoken");
+const {
+    UPLOAD_DIR,
+    handleInvoiceUpload,
+} = require("../middleware/fileUpload/gstLedgerInvoiceUpload");
 
 // ======================================================
 // CONFIGURATION
@@ -15,17 +19,6 @@ const jwt = require("jsonwebtoken");
 
 const JWT_SECRET =
     process.env.JWT_SECRET || "DROPSHY_ADMIN_SECRET_2026";
-
-const UPLOAD_DIR = path.resolve(
-    __dirname,
-    "../../uploads/gst-ledger"
-);
-
-if (!fs.existsSync(UPLOAD_DIR)) {
-    fs.mkdirSync(UPLOAD_DIR, { recursive: true });
-}
-
-const MAX_FILE_SIZE = 5 * 1024 * 1024;
 
 // ======================================================
 // SELLER AUTHENTICATION
@@ -73,7 +66,7 @@ async function authenticateSeller(req, res, next) {
         next();
 
     } catch (error) {
-        console.error("GST SELLER AUTH ERROR:", error);
+        logger.error({ err: error }, "GST seller authentication failed");
 
         return res.status(500).json({
             success: false,
@@ -113,7 +106,7 @@ function verifyAdmin(req, res, next) {
         next();
 
     } catch (error) {
-        console.error("GST ADMIN AUTH ERROR:", error.message);
+        logger.error({ err: error }, "GST admin authentication failed");
 
         return res.status(401).json({
             success: false,
@@ -125,47 +118,6 @@ function verifyAdmin(req, res, next) {
 // ======================================================
 // PDF UPLOAD
 // ======================================================
-
-const storage = multer.diskStorage({
-    destination: (req, file, cb) => {
-        cb(null, UPLOAD_DIR);
-    },
-
-    filename: (req, file, cb) => {
-        cb(null, `${crypto.randomUUID()}.pdf`);
-    },
-});
-
-const upload = multer({
-    storage,
-    limits: {
-        fileSize: MAX_FILE_SIZE,
-        files: 1,
-    },
-    fileFilter: (req, file, cb) => {
-        if (
-            file.mimetype !== "application/pdf" ||
-            path.extname(file.originalname).toLowerCase() !== ".pdf"
-        ) {
-            return cb(new Error("Only PDF invoices are allowed."));
-        }
-
-        cb(null, true);
-    },
-});
-
-function handleInvoiceUpload(req, res, next) {
-    upload.single("invoice_copy")(req, res, (error) => {
-        if (error) {
-            return res.status(400).json({
-                success: false,
-                message: error.message || "PDF upload failed.",
-            });
-        }
-
-        next();
-    });
-}
 
 // ======================================================
 // GST CALCULATION
@@ -390,7 +342,7 @@ router.get("/", authenticateSeller, async (req, res) => {
         });
 
     } catch (error) {
-        console.error("GST SELLER GET ERROR:", error);
+        logger.error({ err: error }, "Fetching seller GST ledger failed");
 
         return res.status(500).json({
             success: false,
@@ -445,7 +397,7 @@ router.get("/admin", verifyAdmin, async (req, res) => {
         });
 
     } catch (error) {
-        console.error("GST ADMIN GET ERROR:", error);
+        logger.error({ err: error }, "Fetching admin GST ledger failed");
 
         return res.status(500).json({
             success: false,
@@ -583,7 +535,7 @@ router.post(
                 fs.unlink(req.file.path, () => {});
             }
 
-            console.error("GST POST ERROR:", error);
+            logger.error({ err: error }, "Creating GST ledger entry failed");
 
             return res.status(400).json({
                 success: false,
@@ -740,7 +692,7 @@ router.put(
                 fs.unlink(req.file.path, () => {});
             }
 
-            console.error("GST UPDATE ERROR:", error);
+            logger.error({ err: error }, "Updating GST ledger entry failed");
 
             return res.status(400).json({
                 success: false,
@@ -809,7 +761,7 @@ router.delete("/:id", authenticateSeller, async (req, res) => {
         });
 
     } catch (error) {
-        console.error("GST DELETE ERROR:", error);
+        logger.error({ err: error }, "Deleting GST ledger entry failed");
 
         return res.status(500).json({
             success: false,

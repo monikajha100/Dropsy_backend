@@ -1,7 +1,8 @@
 
 const express = require("express");
 const crypto = require("crypto");
-const pool = require("./pool");
+const pool = require("../config/database");
+const logger = require("../config/logger");
 
 const router = express.Router();
 
@@ -52,7 +53,7 @@ async function authenticateSeller(req, res, next) {
         next();
 
     } catch (error) {
-        console.error("Call Support Authentication:", error);
+        logger.error({ err: error }, "Call support authentication failed");
 
         return res.status(500).json({
             success: false,
@@ -226,7 +227,7 @@ router.get("/profile", async (req, res) => {
         });
 
     } catch (error) {
-        console.error("Seller Profile API:", error);
+        logger.error({ err: error }, "Fetching seller profile for call support failed");
 
         return res.status(500).json({
             success: false,
@@ -257,7 +258,7 @@ router.get("/manager", async (req, res) => {
         });
 
     } catch (error) {
-        console.error("Manager API:", error);
+        logger.error({ err: error }, "Fetching call support manager failed");
 
         return res.status(500).json({
             success: false,
@@ -337,7 +338,7 @@ router.get("/slots", async (req, res) => {
         });
 
     } catch (error) {
-        console.error("Slots API:", error);
+        logger.error({ err: error }, "Fetching call support slots failed");
 
         return res.status(500).json({
             success: false,
@@ -552,7 +553,7 @@ router.post("/bookings", async (req, res) => {
             await connection.rollback();
         }
 
-        console.error("Create booking API:", error);
+        logger.error({ err: error }, "Creating call support booking failed");
 
         if (error.code === "ER_DUP_ENTRY") {
             return res.status(409).json({
@@ -604,7 +605,7 @@ router.get("/bookings", async (req, res) => {
         });
 
     } catch (error) {
-        console.error("Bookings API:", error);
+        logger.error({ err: error }, "Fetching call support bookings failed");
 
         return res.status(500).json({
             success: false,
@@ -774,7 +775,7 @@ router.patch("/bookings/:id/reschedule", async (req, res) => {
             await connection.rollback();
         }
 
-        console.error("Reschedule API:", error);
+        logger.error({ err: error }, "Rescheduling call support booking failed");
 
         return res.status(500).json({
             success: false,
@@ -863,7 +864,7 @@ router.patch("/bookings/:id/cancel", async (req, res) => {
             await connection.rollback();
         }
 
-        console.error("Cancel booking API:", error);
+        logger.error({ err: error }, "Cancelling call support booking failed");
 
         return res.status(500).json({
             success: false,
@@ -906,7 +907,7 @@ router.get("/stats", async (req, res) => {
         });
 
     } catch (error) {
-        console.error("Stats API:", error);
+        logger.error({ err: error }, "Fetching call support stats failed");
 
         return res.status(500).json({
             success: false,
@@ -958,7 +959,7 @@ router.get("/profile", async (req, res) => {
       },
     });
   } catch (error) {
-    console.error("CALL SUPPORT PROFILE ERROR:", error);
+    logger.error({ err: error }, "Fetching call support profile failed");
 
     return res.status(500).json({
       success: false,

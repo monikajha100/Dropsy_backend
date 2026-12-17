@@ -1,7 +1,7 @@
 const PDFDocument = require("pdfkit");
 const fs = require("fs");
 const path = require("path");
-const pool = require("./pool");
+const pool = require("../config/database");
 
 //onst pool = require("../config/db"); // ADJUST: aapki mysql2 pool file (.promise() wali)
 

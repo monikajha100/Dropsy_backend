@@ -2,12 +2,11 @@ const express = require("express");
 const router = express.Router();
 
 const jwt = require("jsonwebtoken");
-const pool = require("./pool");
-const crypto = require("crypto");
+const pool = require("../config/database");
 const fs = require("fs");
-const path = require("path");
-const multer = require("multer");
 const bcrypt = require("bcryptjs");
+const { upload } = require("../middleware/fileUpload/supportAttachmentUpload");
+const logger = require("../config/logger");
 
 const JWT_SECRET =
   process.env.JWT_SECRET || "DROPSHY_ADMIN_SECRET_2026";
@@ -40,7 +39,7 @@ function verifyAdmin(req, res, next) {
     req.admin = decoded;
     next();
   } catch (error) {
-    console.error("ADMIN AUTH ERROR:", error.message);
+    logger.error({ err: error }, "Admin authentication failed");
 
     return res.status(401).json({
       success: false,
@@ -124,7 +123,7 @@ router.post("/chk_admin_login", async (req, res) => {
       status: true,
     });
   } catch (error) {
-    console.error("ADMIN LOGIN ERROR:", error);
+    logger.error({ err: error }, "Admin login failed");
 
     return res.status(500).json({
       data: [],
@@ -151,7 +150,7 @@ router.get("/products", async (req, res) => {
       products,
     });
   } catch (error) {
-    console.error("ADMIN PRODUCTS API ERROR:", error);
+    logger.error({ err: error }, "Admin products request failed");
 
     return res.status(500).json({
       success: false,
@@ -179,7 +178,7 @@ router.get("/orders", async (req, res) => {
       orders,
     });
   } catch (error) {
-    console.error("FETCH ALL ADMIN ORDERS ERROR:", error);
+    logger.error({ err: error }, "Fetching admin orders failed");
 
     return res.status(500).json({
       success: false,
@@ -342,7 +341,7 @@ router.get("/gst-ledger", verifyAdmin, async (req, res) => {
       data: rows,
     });
   } catch (error) {
-    console.error("ADMIN GST LEDGER FETCH ERROR:", error);
+    logger.error({ err: error }, "Fetching admin GST ledger failed");
 
     return res.status(500).json({
       success: false,
@@ -378,7 +377,7 @@ router.get("/sellers", verifyAdmin, async (req, res) => {
     });
 
   } catch (error) {
-    console.error("ADMIN GST SELLERS FETCH ERROR:", error);
+    logger.error({ err: error }, "Fetching admin GST sellers failed");
 
     return res.status(500).json({
       success: false,
@@ -529,7 +528,7 @@ router.get("/seller-packages", verifyAdmin, async (req, res) => {
       data: rows,
     });
   } catch (error) {
-    console.error("ADMIN SELLER PACKAGES ERROR:", error);
+    logger.error({ err: error }, "Fetching admin seller packages failed");
 
     return res.status(500).json({
       success: false,
@@ -569,7 +568,7 @@ router.get("/seller-products/pending", verifyAdmin, async (req, res) => {
     });
 
   } catch (error) {
-    console.error("PENDING PRODUCTS ERROR:", error);
+    logger.error({ err: error }, "Fetching pending products failed");
 
     return res.status(500).json({
       success: false,
@@ -646,7 +645,7 @@ router.get("/seller-products", verifyAdmin, async (req, res) => {
     });
 
   } catch (error) {
-    console.error("ALL SELLER PRODUCTS ERROR:", error);
+    logger.error({ err: error }, "Fetching seller products failed");
 
     return res.status(500).json({
       success: false,
@@ -715,7 +714,7 @@ router.patch(
       });
 
     } catch (error) {
-      console.error("APPROVE PRODUCT ERROR:", error);
+      logger.error({ err: error }, "Approving product failed");
 
       return res.status(500).json({
         success: false,
@@ -804,7 +803,7 @@ router.patch(
       });
 
     } catch (error) {
-      console.error("REJECT PRODUCT ERROR:", error);
+      logger.error({ err: error }, "Rejecting product failed");
 
       return res.status(500).json({
         success: false,
@@ -903,7 +902,7 @@ router.get("/tickets", verifyAdmin, async (req, res) => {
     });
 
   } catch (error) {
-    console.error("ADMIN FETCH TICKETS ERROR:", error);
+    logger.error({ err: error }, "Fetching admin tickets failed");
 
     return res.status(500).json({
       success: false,
@@ -983,9 +982,9 @@ router.patch(
           ]
         );
       } catch (notificationError) {
-        console.error(
-          "ADMIN TICKET NOTIFICATION ERROR:",
-          notificationError
+        logger.error(
+          { err: notificationError },
+          "Admin ticket notification failed"
         );
       }
 
@@ -997,7 +996,7 @@ router.patch(
       });
 
     } catch (error) {
-      console.error("ADMIN UPDATE TICKET STATUS ERROR:", error);
+      logger.error({ err: error }, "Updating admin ticket status failed");
 
       return res.status(500).json({
         success: false,
@@ -1014,28 +1013,6 @@ router.patch(
 // GET  /admin/tickets/:id
 // POST /admin/tickets/:id/replies
 // ======================================================
-
-const UPLOAD_DIR = path.resolve(__dirname, "../../uploads");
-fs.mkdirSync(UPLOAD_DIR, { recursive: true });
-
-const EXTENSIONS = {
-  "image/jpeg": ".jpg",
-  "image/png": ".png",
-  "application/pdf": ".pdf",
-};
-
-const upload = multer({
-  storage: multer.diskStorage({
-    destination: (req, file, cb) => cb(null, UPLOAD_DIR),
-    filename: (req, file, cb) =>
-      cb(null, `${crypto.randomUUID()}${EXTENSIONS[file.mimetype]}`),
-  }),
-  limits: { fileSize: 5 * 1024 * 1024, files: 1 },
-  fileFilter: (req, file, cb) =>
-    EXTENSIONS[file.mimetype]
-      ? cb(null, true)
-      : cb(new Error("Only JPG, PNG and PDF files are allowed.")),
-});
 
 const removeFile = (file) => file?.path && fs.unlink(file.path, () => {});
 
@@ -1074,7 +1051,7 @@ router.get("/tickets/:id", verifyAdmin, async (req, res) => {
 
     return res.json({ success: true, ticket, replies });
   } catch (error) {
-    console.error("ADMIN FETCH TICKET ERROR:", error);
+    logger.error({ err: error }, "Fetching admin ticket failed");
     return fail(res, 500, "Unable to load ticket conversation.");
   }
 });
@@ -1139,7 +1116,7 @@ router.post(
           ]
         );
       } catch (sideError) {
-        console.error("ADMIN REPLY FOLLOW-UP ERROR:", sideError);
+        logger.error({ err: sideError }, "Admin ticket reply follow-up failed");
       }
 
       return res.status(201).json({
@@ -1156,7 +1133,7 @@ router.post(
         },
       });
     } catch (error) {
-      console.error("ADMIN TICKET REPLY ERROR:", error);
+      logger.error({ err: error }, "Admin ticket reply failed");
       return reject(500, "Unable to send ticket reply.");
     }
   }
@@ -1190,7 +1167,7 @@ const csFail = (res, code, message) =>
   res.status(code).json({ success: false, message });
 const csWrap = (fn) => (req, res) =>
   fn(req, res).catch((error) => {
-    console.error("ADMIN CALL SUPPORT ERROR:", error);
+    logger.error({ err: error }, "Admin call support request failed");
     csFail(res, 500, "Server error");
   });
 
@@ -1721,7 +1698,7 @@ async function getMasterProducts(req, res) {
       data: products,
     });
   } catch (error) {
-    console.error("ADMIN MASTER PRODUCTS ERROR:", error);
+    logger.error({ err: error }, "Fetching master products failed");
 
     return res.status(500).json({
       success: false,
@@ -1865,7 +1842,7 @@ router.post("/product-assignments", verifyAdmin, async (req, res) => {
     });
 
   } catch (error) {
-    console.error("[POST PRODUCT ASSIGNMENT ERROR]", error);
+    logger.error({ err: error }, "Creating product assignment failed");
 
     return res.status(500).json({
       success: false,
@@ -1889,7 +1866,7 @@ router.get("/product-assignments", verifyAdmin, async (req, res) => {
       assignments,
     });
   } catch (error) {
-    console.error("[GET PRODUCT ASSIGNMENTS]", error);
+    logger.error({ err: error }, "Fetching product assignments failed");
 
     return res.status(500).json({
       success: false,
@@ -1942,7 +1919,7 @@ router.get("/product-requests", verifyAdmin, async (req, res) => {
       requests,
     });
   } catch (error) {
-    console.error("ADMIN PRODUCT REQUESTS FETCH ERROR:", error);
+    logger.error({ err: error }, "Fetching admin product requests failed");
 
     return res.status(500).json({
       success: false,
@@ -2059,7 +2036,10 @@ router.patch(
           ]
         );
       } catch (notificationError) {
-        console.error("PRODUCT REQUEST NOTIFICATION ERROR:", notificationError);
+        logger.error(
+          { err: notificationError },
+          "Product request notification failed"
+        );
       }
 
       return res.status(200).json({
@@ -2069,7 +2049,7 @@ router.patch(
       });
     } catch (error) {
       await connection.rollback();
-      console.error("APPROVE PRODUCT REQUEST ERROR:", error);
+      logger.error({ err: error }, "Approving product request failed");
 
       return res.status(500).json({
         success: false,
@@ -2161,7 +2141,10 @@ router.patch(
           ]
         );
       } catch (notificationError) {
-        console.error("PRODUCT REQUEST NOTIFICATION ERROR:", notificationError);
+        logger.error(
+          { err: notificationError },
+          "Product request notification failed"
+        );
       }
 
       return res.status(200).json({
@@ -2169,7 +2152,7 @@ router.patch(
         message: "Product request rejected.",
       });
     } catch (error) {
-      console.error("REJECT PRODUCT REQUEST ERROR:", error);
+      logger.error({ err: error }, "Rejecting product request failed");
 
       return res.status(500).json({
         success: false,

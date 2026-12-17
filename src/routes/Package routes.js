@@ -22,7 +22,8 @@
 
 const express = require("express");
 const router = express.Router();
-const pool = require("./pool");
+const pool = require("../config/database");
+const logger = require("../config/logger");
 const crypto = require("crypto");
 const jwt = require("jsonwebtoken");
 
@@ -92,7 +93,7 @@ async function authenticateSeller(req, res, next) {
     req.sellerId = sessions[0].seller_id;
     next();
   } catch (error) {
-    console.error("PACKAGE SELLER AUTH ERROR:", error);
+    logger.error({ err: error }, "Package seller authentication failed");
     return res.status(500).json({ success: false, message: "Unable to verify seller session." });
   }
 }
@@ -237,7 +238,7 @@ router.get("/my-package", authenticateSeller, async (req, res) => {
 
     return res.json({ success: true, package: null });
   } catch (error) {
-    console.error("MY PACKAGE ERROR:", error);
+    logger.error({ err: error }, "Fetching seller package failed");
     return res.status(500).json({ success: false, message: "Unable to load your package." });
   }
 });
@@ -275,7 +276,7 @@ router.get("/package/quotes", authenticateSeller, async (req, res) => {
 
     return res.json({ success: true, balance, quotes });
   } catch (error) {
-    console.error("PACKAGE QUOTES ERROR:", error);
+    logger.error({ err: error }, "Fetching package quotes failed");
     return res.status(500).json({ success: false, message: "Unable to load plan prices." });
   }
 });
@@ -408,11 +409,11 @@ router.post("/package/purchase-with-wallet", authenticateSeller, async (req, res
       try {
         await connection.rollback();
       } catch (rollbackError) {
-        console.error("PACKAGE ROLLBACK ERROR:", rollbackError);
+        logger.error({ err: rollbackError }, "Package purchase rollback failed");
       }
     }
 
-    console.error("PACKAGE PURCHASE ERROR:", error);
+    logger.error({ err: error }, "Package purchase failed");
     return res.status(500).json({ success: false, message: "Package activate nahi ho paya." });
   } finally {
     if (connection) connection.release();
@@ -523,7 +524,7 @@ router.get("/admin/seller-packages", authenticateAdmin, async (req, res) => {
 
     return res.json({ success: true, summary, count: sellers.length, sellers });
   } catch (error) {
-    console.error("ADMIN SELLER PACKAGES ERROR:", error);
+    logger.error({ err: error }, "Fetching admin seller packages failed");
     return res.status(500).json({ success: false, message: "Unable to load seller packages." });
   }
 });
@@ -580,7 +581,7 @@ router.get("/admin/seller-packages/:sellerId", authenticateAdmin, async (req, re
       payments,
     });
   } catch (error) {
-    console.error("ADMIN SELLER PACKAGE DETAIL ERROR:", error);
+    logger.error({ err: error }, "Fetching admin seller package detail failed");
     return res.status(500).json({ success: false, message: "Unable to load seller package detail." });
   }
 });

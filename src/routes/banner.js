@@ -3,12 +3,13 @@
 // ======================================================
 
 const express = require("express");
-const multer = require("multer");
 const path = require("path");
 const fs = require("fs");
+const { upload, uploadDir } = require("../middleware/fileUpload/bannerUpload");
+const logger = require("../config/logger");
 
 // pool.js isi folder me hai: C:\Dropsy_backend\src\routes\pool.js
-const pool = require("./pool");
+const pool = require("../config/database");
 
 const router = express.Router();
 
@@ -17,11 +18,6 @@ const router = express.Router();
 // UPLOAD FOLDER  ->  C:\Dropsy_backend\uploads\banners
 // (__dirname = C:\Dropsy_backend\src\routes)
 // ======================================================
-
-const uploadDir = path.join(__dirname, "..", "..", "uploads", "banners");
-
-fs.mkdirSync(uploadDir, { recursive: true });
-
 
 // ======================================================
 // PAGES + KITNE BANNERS ALLOWED HAIN
@@ -68,24 +64,25 @@ const explainDbError = (error) => {
 };
 
 const logSaved = (row) => {
-    console.log("\n[SUCCESS] BANNER DB ME SAVE HO GAYA");
-    console.log("   id            :", row.id);
-    console.log("   page_name     :", row.page_name);
-    console.log("   banner_number :", row.banner_number);
-    console.log("   image         :", row.image);
-    console.log("   status        :", row.status);
-    console.log("");
+    logger.info(
+        {
+            id: row.id,
+            page_name: row.page_name,
+            banner_number: row.banner_number,
+            image: row.image,
+            status: row.status
+        },
+        "Banner saved to database"
+    );
 };
 
 const logNotSaved = (reason, extra = {}) => {
-    console.error("\n[FAILED] BANNER DB ME SAVE NAHI HUA");
-    console.error("   Wajah :", reason);
-    Object.entries(extra).forEach(([key, value]) => {
-        if (value !== undefined && value !== null && value !== "") {
-            console.error(`   ${key} :`, value);
-        }
-    });
-    console.error("");
+    const details = Object.fromEntries(
+        Object.entries(extra).filter(
+            ([, value]) => value !== undefined && value !== null && value !== ""
+        )
+    );
+    logger.error({ reason, ...details }, "Banner save failed");
 };
 
 
@@ -93,7 +90,7 @@ const logNotSaved = (reason, extra = {}) => {
 (async () => {
     try {
         await pool.query("SELECT 1 FROM banners LIMIT 1");
-        console.log("[OK] MySQL connected aur 'banners' table mil gayi");
+        logger.info({ table: "banners" }, "MySQL connected and table found");
     } catch (error) {
         logNotSaved(
             explainDbError(error) || error.message,
@@ -106,36 +103,6 @@ const logNotSaved = (reason, extra = {}) => {
 // ======================================================
 // MULTER
 // ======================================================
-
-const storage = multer.diskStorage({
-    destination: (req, file, cb) => cb(null, uploadDir),
-
-    filename: (req, file, cb) => {
-        const uniqueName =
-            Date.now() +
-            "-" +
-            Math.round(Math.random() * 100000) +
-            path.extname(file.originalname).toLowerCase();
-
-        cb(null, uniqueName);
-    }
-});
-
-const fileFilter = (req, file, cb) => {
-    const allowedTypes = ["image/jpeg", "image/png", "image/webp"];
-
-    if (allowedTypes.includes(file.mimetype)) {
-        cb(null, true);
-    } else {
-        cb(new Error("Only JPG, PNG and WEBP images are allowed"), false);
-    }
-};
-
-const upload = multer({
-    storage,
-    fileFilter,
-    limits: { fileSize: 10 * 1024 * 1024 }
-});
 
 // Multer ke errors ko JSON me return karne ke liye
 const uploadSingle = (req, res, next) => {
@@ -178,11 +145,14 @@ router.post("/upload", uploadSingle, async (req, res) => {
         const page_name = (req.body.page_name || "").trim();
         const banner_number = Number(req.body.banner_number);
 
-        console.log("BANNER UPLOAD REQUEST:", {
-            page_name,
-            banner_number,
-            file: req.file?.filename
-        });
+        logger.info(
+            {
+                page_name,
+                banner_number,
+                file: req.file?.filename
+            },
+            "Banner upload request"
+        );
 
         if (!req.file) {
             logNotSaved("Image file request me aayi hi nahi (field ka naam 'image' hona chahiye)", {
@@ -280,9 +250,9 @@ router.post("/upload", uploadSingle, async (req, res) => {
 
         logNotSaved(hint || error.message, {
             code: error.code,
-            sqlMessage: error.sqlMessage
+            sqlMessage: error.sqlMessage,
+            err: error
         });
-        console.error(error); // poora error stack
 
         // DB error aaye to file bhi hata do
         if (req.file) deleteFile(req.file.filename);
@@ -308,7 +278,7 @@ router.get("/all", async (req, res) => {
             `SELECT * FROM banners ORDER BY page_name, banner_number`
         );
 
-        console.log(`[BANNER] GET /all -> ${rows.length} banner(s) DB se mile`);
+        logger.info({ count: rows.length }, "Fetched banners");
 
         return res.json({ success: true, data: rows });
 
@@ -353,10 +323,13 @@ router.get("/debug/db", async (req, res) => {
             latest_rows: latest
         };
 
-        console.log("[DEBUG] /debug/db ->", {
-            database: result.database,
-            total_rows: result.total_rows
-        });
+        logger.info(
+            {
+                database: result.database,
+                total_rows: result.total_rows
+            },
+            "Banner database diagnostic"
+        );
 
         return res.json(result);
 

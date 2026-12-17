@@ -1,19 +1,17 @@
 const express = require("express");
 const router = express.Router();
-const pool = require("./pool");
+const pool = require("../config/database");
 
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
-const multer = require("multer");
+const {
+  upload,
+  UPLOAD_DIR,
+} = require("../middleware/fileUpload/supportAttachmentUpload");
+const logger = require("../config/logger");
 
 const SESSION_DAYS = 7;
-const MAX_FILE_SIZE = 5 * 1024 * 1024;
-const UPLOAD_DIR = path.resolve(__dirname, "../../uploads");
-
-if (!fs.existsSync(UPLOAD_DIR)) {
-  fs.mkdirSync(UPLOAD_DIR, { recursive: true });
-}
 
 // ======================================================
 // ENROLLMENT NUMBER
@@ -90,7 +88,7 @@ async function authenticateSeller(req, res, next) {
 
     next();
   } catch (error) {
-    console.error("SELLER AUTH ERROR:", error);
+    logger.error({ err: error }, "Seller authentication failed");
 
     return res.status(500).json({
       success: false,
@@ -103,44 +101,6 @@ async function authenticateSeller(req, res, next) {
 // ======================================================
 // MULTER
 // ======================================================
-
-const storage = multer.diskStorage({
-  destination: (req, file, cb) => cb(null, UPLOAD_DIR),
-
-  filename: (req, file, cb) => {
-    const extensions = {
-      "image/jpeg": ".jpg",
-      "image/png": ".png",
-      "application/pdf": ".pdf",
-    };
-
-    const extension = extensions[file.mimetype];
-
-    if (!extension) {
-      return cb(new Error("Only JPG, PNG and PDF files are allowed."));
-    }
-
-    cb(null, `${crypto.randomUUID()}${extension}`);
-  },
-});
-
-const upload = multer({
-  storage,
-  limits: { fileSize: MAX_FILE_SIZE, files: 1 },
-  fileFilter: (req, file, cb) => {
-    const allowed = [
-      "image/jpeg",
-      "image/png",
-      "application/pdf",
-    ];
-
-    if (!allowed.includes(file.mimetype)) {
-      return cb(new Error("Only JPG, PNG and PDF files are allowed."));
-    }
-
-    cb(null, true);
-  },
-});
 
 // ======================================================
 // REGISTER
@@ -230,7 +190,7 @@ router.post("/register", async (req, res) => {
       sellerData: data,
     });
   } catch (error) {
-    console.error("SELLER REGISTER ERROR:", error);
+    logger.error({ err: error }, "Seller registration failed");
 
     return res.status(500).json({
       success: false,
@@ -306,7 +266,7 @@ router.post("/login", async (req, res) => {
       seller,
     });
   } catch (error) {
-    console.error("SELLER LOGIN ERROR:", error);
+    logger.error({ err: error }, "Seller login failed");
 
     return res.status(500).json({
       success: false,
@@ -394,7 +354,7 @@ router.get("/me", authenticateSeller, async (req, res) => {
       seller,
     });
   } catch (error) {
-    console.error("SELLER PROFILE FETCH ERROR:", error);
+    logger.error({ err: error }, "Fetching seller profile failed");
 
     return res.status(500).json({
       success: false,
@@ -528,7 +488,7 @@ router.put("/profile", authenticateSeller, async (req, res) => {
   } catch (error) {
     if (connection) await connection.rollback();
 
-    console.error("BUSINESS PROFILE SAVE ERROR:", error);
+    logger.error({ err: error }, "Saving seller business profile failed");
 
     return res.status(500).json({
       success: false,
@@ -573,7 +533,7 @@ router.get("/kyc", authenticateSeller, async (req, res) => {
       documents,
     });
   } catch (error) {
-    console.error("SELLER KYC FETCH ERROR:", error);
+    logger.error({ err: error }, "Fetching seller KYC failed");
 
     return res.status(500).json({
       success: false,
@@ -628,7 +588,7 @@ router.get("/kyc/file/:docId", authenticateSeller, async (req, res) => {
 
     return res.sendFile(filePath);
   } catch (error) {
-    console.error("SELLER KYC FILE ERROR:", error);
+    logger.error({ err: error }, "Fetching seller KYC file failed");
 
     return res.status(500).json({
       success: false,
@@ -749,7 +709,7 @@ router.post(
           ) {
             fs.unlink(oldFilePath, (error) => {
               if (error) {
-                console.error("OLD KYC FILE DELETE ERROR:", error);
+                logger.error({ err: error }, "Deleting old KYC file failed");
               }
             });
           }
@@ -791,7 +751,7 @@ router.post(
     } catch (error) {
       if (req.file) fs.unlink(req.file.path, () => {});
 
-      console.error("SELLER KYC UPLOAD ERROR:", error);
+      logger.error({ err: error }, "Seller KYC upload failed");
 
       return res.status(500).json({
         success: false,
@@ -877,7 +837,7 @@ router.post("/kyc/submit", authenticateSeller, async (req, res) => {
     });
 
   } catch (error) {
-    console.error("SELLER KYC SUBMIT ERROR:", error);
+    logger.error({ err: error }, "Seller KYC submission failed");
 
     return res.status(500).json({
       success: false,
@@ -901,7 +861,7 @@ router.post("/logout", authenticateSeller, async (req, res) => {
       message: "Logged out successfully.",
     });
   } catch (error) {
-    console.error("SELLER LOGOUT ERROR:", error);
+    logger.error({ err: error }, "Seller logout failed");
 
     return res.status(500).json({
       success: false,
@@ -934,7 +894,7 @@ router.get("/all", async (req, res) => {
       sellers: rows,
     });
   } catch (error) {
-    console.error("FETCH SELLERS ERROR:", error);
+    logger.error({ err: error }, "Fetching sellers failed");
 
     return res.status(500).json({
       success: false,
@@ -1069,11 +1029,11 @@ router.post("/payment-success", async (req, res) => {
       try {
         await connection.rollback();
       } catch (rollbackError) {
-        console.error("PAYMENT ROLLBACK ERROR:", rollbackError);
+        logger.error({ err: rollbackError }, "Seller payment rollback failed");
       }
     }
 
-    console.error("SELLER PAYMENT ERROR:", error);
+    logger.error({ err: error }, "Seller payment failed");
 
     return res.status(500).json({
       success: false,
@@ -1311,11 +1271,11 @@ router.post("/admin/create", async (req, res) => {
       try {
         await connection.rollback();
       } catch (rollbackError) {
-        console.error("ADMIN CREATE ROLLBACK ERROR:", rollbackError);
+        logger.error({ err: rollbackError }, "Admin seller rollback failed");
       }
     }
 
-    console.error("ADMIN CREATE SELLER ERROR:", error);
+    logger.error({ err: error }, "Admin seller creation failed");
 
     return res.status(500).json({
       success: false,
@@ -1357,7 +1317,7 @@ router.get("/admin/kyc", async (req, res) => {
       profiles,
     });
   } catch (error) {
-    console.error("ADMIN KYC FETCH ERROR:", error);
+    logger.error({ err: error }, "Fetching admin KYC failed");
 
     return res.status(500).json({
       success: false,
@@ -1412,7 +1372,7 @@ router.get("/admin/kyc/file/:docId", async (req, res) => {
 
     return res.sendFile(filePath);
   } catch (error) {
-    console.error("ADMIN KYC FILE ERROR:", error);
+    logger.error({ err: error }, "Fetching admin KYC file failed");
 
     return res.status(500).json({
       success: false,
@@ -1477,7 +1437,7 @@ router.put("/admin/kyc/:docId/review", async (req, res) => {
       message: `Document ${status}.`,
     });
   } catch (error) {
-    console.error("ADMIN KYC REVIEW ERROR:", error);
+    logger.error({ err: error }, "Admin KYC review failed");
 
     return res.status(500).json({
       success: false,
@@ -1526,7 +1486,7 @@ router.get("/:id", async (req, res) => {
       seller: rows[0],
     });
   } catch (error) {
-    console.error("GET SELLER ERROR:", error);
+    logger.error({ err: error }, "Fetching seller failed");
 
     return res.status(500).json({
       success: false,
@@ -1696,7 +1656,7 @@ router.put("/:id", async (req, res) => {
       seller: updated[0],
     });
   } catch (error) {
-    console.error("ADMIN EDIT SELLER ERROR:", error);
+    logger.error({ err: error }, "Admin seller update failed");
 
     return res.status(500).json({
       success: false,
@@ -1833,7 +1793,7 @@ router.delete("/:id", async (req, res) => {
 
       if (filename && fs.existsSync(filePath)) {
         fs.unlink(filePath, (error) => {
-          if (error) console.error("KYC FILE DELETE ERROR:", error);
+          if (error) logger.error({ err: error }, "Deleting KYC file failed");
         });
       }
     }
@@ -1848,11 +1808,11 @@ router.delete("/:id", async (req, res) => {
       try {
         await connection.rollback();
       } catch (rollbackError) {
-        console.error("SELLER DELETE ROLLBACK ERROR:", rollbackError);
+        logger.error({ err: rollbackError }, "Seller deletion rollback failed");
       }
     }
 
-    console.error("DELETE SELLER ERROR:", error);
+    logger.error({ err: error }, "Seller deletion failed");
 
     return res.status(500).json({
       success: false,

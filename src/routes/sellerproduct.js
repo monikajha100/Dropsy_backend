@@ -1,68 +1,17 @@
 
 const express = require("express");
 const router = express.Router();
-const pool = require("./pool");
+const pool = require("../config/database");
+const logger = require("../config/logger");
 const crypto = require("crypto");
-const multer = require("multer");
 const fs = require("fs");
-const path = require("path");
 const { ensureInvoice } = require("./invoiceService");
+const {
+  upload,
+  MAX_IMAGES,
+} = require("../middleware/fileUpload/sellerProductUpload");
 
 const TABLE = "dropshy_seller_products";
-const MAX_FILE_SIZE = 5 * 1024 * 1024;
-const MAX_IMAGES = 4;
-
-const UPLOAD_DIR = path.resolve(
-  process.env.PRODUCT_UPLOAD_DIR ||
-    path.join(__dirname, "../../uploads/products")
-);
-
-if (!fs.existsSync(UPLOAD_DIR)) {
-  fs.mkdirSync(UPLOAD_DIR, { recursive: true });
-}
-
-// ======================================================
-// IMAGE UPLOAD
-// ======================================================
-
-const storage = multer.diskStorage({
-  destination: (req, file, cb) => {
-    cb(null, UPLOAD_DIR);
-  },
-
-  filename: (req, file, cb) => {
-    const ext = path.extname(file.originalname).toLowerCase();
-    const name =
-      Date.now() +
-      "-" +
-      crypto.randomBytes(6).toString("hex") +
-      ext;
-
-    cb(null, name);
-  },
-});
-
-const upload = multer({
-  storage,
-  limits: {
-    fileSize: MAX_FILE_SIZE,
-    files: MAX_IMAGES,
-  },
-  fileFilter: (req, file, cb) => {
-    const allowed = [
-      "image/jpeg",
-      "image/jpg",
-      "image/png",
-      "image/webp",
-    ];
-
-    if (!allowed.includes(file.mimetype)) {
-      return cb(new Error("Only JPG, PNG and WEBP images are allowed"));
-    }
-
-    cb(null, true);
-  },
-});
 
 function uploadProductImages(req, res, next) {
   upload.array("product_image", MAX_IMAGES)(req, res, (error) => {
@@ -123,7 +72,7 @@ async function authenticateSeller(req, res, next) {
     next();
 
   } catch (error) {
-    console.error("Seller authentication error:", error);
+    logger.error({ err: error }, "Seller authentication failed");
 
     return res.status(500).json({
       success: false,
@@ -190,7 +139,7 @@ function deleteUploadedFiles(files = []) {
       try {
         fs.unlinkSync(file.path);
       } catch (error) {
-        console.error("Image cleanup error:", error.message);
+        logger.error({ err: error }, "Seller product image cleanup failed");
       }
     }
   }
@@ -419,7 +368,7 @@ router.post(
     } catch (error) {
       deleteUploadedFiles(req.files);
 
-      console.error("Add seller product error:", error);
+      logger.error({ err: error }, "Seller product creation failed");
 
       return res.status(500).json({
         success: false,
@@ -451,7 +400,7 @@ router.get("/my", authenticateSeller, async (req, res) => {
     });
 
   } catch (error) {
-    console.error("Get seller products error:", error);
+    logger.error({ err: error }, "Fetching seller products failed");
 
     return res.status(500).json({
       success: false,
@@ -486,7 +435,7 @@ router.get("/summary", authenticateSeller, async (req, res) => {
     });
 
   } catch (error) {
-    console.error("Product summary error:", error);
+    logger.error({ err: error }, "Fetching seller product summary failed");
 
     return res.status(500).json({
       success: false,
@@ -638,7 +587,7 @@ router.put(
     } catch (error) {
       deleteUploadedFiles(req.files);
 
-      console.error("Update seller product error:", error);
+      logger.error({ err: error }, "Seller product update failed");
 
       return res.status(500).json({
         success: false,
@@ -698,7 +647,7 @@ router.patch("/:id/stock", authenticateSeller, async (req, res) => {
     });
 
   } catch (error) {
-    console.error("Update stock error:", error);
+    logger.error({ err: error }, "Seller product stock update failed");
 
     return res.status(500).json({
       success: false,
@@ -740,7 +689,7 @@ router.delete("/:id", authenticateSeller, async (req, res) => {
     });
 
   } catch (error) {
-    console.error("Delete seller product error:", error);
+    logger.error({ err: error }, "Seller product deletion failed");
 
     return res.status(500).json({
       success: false,
@@ -832,7 +781,7 @@ router.get("/:id/invoice", authenticateSeller, async (req, res) => {
     doc.end();
 
   } catch (error) {
-    console.error("Invoice error:", error);
+    logger.error({ err: error }, "Seller product invoice generation failed");
 
     if (!res.headersSent) {
       return res.status(500).json({
@@ -938,7 +887,7 @@ p.product_images,
     });
 
   } catch (error) {
-    console.error("Seller assigned catalog error:", error);
+    logger.error({ err: error }, "Fetching assigned seller catalog failed");
 
     return res.status(500).json({
       success: false,
@@ -1052,7 +1001,7 @@ router.post("/requests", authenticateSeller, async (req, res) => {
     });
 
   } catch (error) {
-    console.error("Seller product request error:", error);
+    logger.error({ err: error }, "Creating seller product request failed");
 
     return res.status(500).json({
       success: false,
@@ -1101,7 +1050,7 @@ router.get("/requests", authenticateSeller, async (req, res) => {
     });
 
   } catch (error) {
-    console.error("Get seller requests error:", error);
+    logger.error({ err: error }, "Fetching seller product requests failed");
 
     return res.status(500).json({
       success: false,
@@ -1148,7 +1097,7 @@ router.get("/assigned", authenticateSeller, async (req, res) => {
     });
 
   } catch (error) {
-    console.error("Get assigned products error:", error);
+    logger.error({ err: error }, "Fetching assigned products failed");
 
     return res.status(500).json({
       success: false,
@@ -1443,17 +1392,11 @@ router.post(
         try {
           await connection.rollback();
         } catch (rollbackError) {
-          console.error(
-            "Wallet rollback error:",
-            rollbackError
-          );
+          logger.error({ err: rollbackError }, "Wallet rollback failed");
         }
       }
 
-      console.error(
-        "Product wallet purchase error:",
-        error
-      );
+      logger.error({ err: error }, "Product wallet purchase failed");
 
       return res.status(error.statusCode || 500).json({
         success: false,
@@ -1506,7 +1449,7 @@ router.get("/:id", authenticateSeller, async (req, res) => {
     });
 
   } catch (error) {
-    console.error("Get single product error:", error);
+    logger.error({ err: error }, "Fetching seller product failed");
 
     return res.status(500).json({
       success: false,

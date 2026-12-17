@@ -1,7 +1,8 @@
 
 const express = require("express");
 const router = express.Router();
-const pool = require("./pool");
+const pool = require("../config/database");
+const logger = require("../config/logger");
 
 // =============================================
 // ADMIN ORDER - CREATE
@@ -224,7 +225,7 @@ router.post("/", async (req, res) => {
     });
 
   } catch (error) {
-    console.error("ADMIN ORDER CREATE ERROR:", error);
+    logger.error({ err: error }, "Creating admin order failed");
 
     return res.status(500).json({
       success: false,
@@ -317,7 +318,7 @@ router.get("/", async (req, res) => {
     });
 
   } catch (error) {
-    console.error("ADMIN ORDER FETCH ERROR:", error);
+    logger.error({ err: error }, "Fetching admin orders failed");
 
     return res.status(500).json({
       success: false,
@@ -358,7 +359,7 @@ router.get("/warehouses", async (req, res) => {
       warehouses,
     });
   } catch (error) {
-    console.error("ADMIN WAREHOUSE FETCH ERROR:", error);
+    logger.error({ err: error }, "Fetching admin warehouses failed");
 
     return res.status(500).json({
       success: false,
@@ -450,7 +451,7 @@ router.post("/warehouses", async (req, res) => {
       warehouse: rows[0],
     });
   } catch (error) {
-    console.error("ADMIN WAREHOUSE ADD ERROR:", error);
+    logger.error({ err: error }, "Adding admin warehouse failed");
 
     return res.status(500).json({
       success: false,

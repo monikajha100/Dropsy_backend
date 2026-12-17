@@ -1,8 +1,9 @@
 
 const express = require("express");
 const router = express.Router();
-const pool = require("./pool");
+const pool = require("../config/database");
 const crypto = require("crypto");
+const logger = require("../config/logger");
 
 // ======================================================
 // ROUTER TEST
@@ -80,7 +81,7 @@ async function authenticateSeller(req, res, next) {
     return next();
 
   } catch (error) {
-    console.error("WAREHOUSE AUTH ERROR:", error);
+    logger.error({ err: error }, "Warehouse seller authentication failed");
 
     return res.status(500).json({
       success: false,
@@ -274,7 +275,7 @@ router.get("/", authenticateSeller, async (req, res) => {
     });
 
   } catch (error) {
-    console.error("FETCH WAREHOUSES ERROR:", error);
+    logger.error({ err: error }, "Fetching seller warehouses failed");
 
     return res.status(500).json({
       success: false,
@@ -324,7 +325,7 @@ router.get("/:id", authenticateSeller, async (req, res) => {
     });
 
   } catch (error) {
-    console.error("FETCH SINGLE WAREHOUSE ERROR:", error);
+    logger.error({ err: error }, "Fetching seller warehouse failed");
 
     return res.status(500).json({
       success: false,
@@ -415,7 +416,7 @@ router.post("/", authenticateSeller, async (req, res) => {
   } catch (error) {
     if (connection) await connection.rollback();
 
-    console.error("ADD WAREHOUSE ERROR:", error);
+    logger.error({ err: error }, "Adding seller warehouse failed");
 
     return res.status(500).json({
       success: false,
@@ -530,7 +531,7 @@ router.put("/:id", authenticateSeller, async (req, res) => {
   } catch (error) {
     if (connection) await connection.rollback();
 
-    console.error("UPDATE WAREHOUSE ERROR:", error);
+    logger.error({ err: error }, "Updating seller warehouse failed");
 
     return res.status(500).json({
       success: false,
@@ -582,7 +583,7 @@ router.delete("/:id", authenticateSeller, async (req, res) => {
     });
 
   } catch (error) {
-    console.error("DELETE WAREHOUSE ERROR:", error);
+    logger.error({ err: error }, "Deleting seller warehouse failed");
 
     return res.status(500).json({
       success: false,

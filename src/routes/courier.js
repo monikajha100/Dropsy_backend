@@ -2,7 +2,8 @@
 const express = require("express");
 const router = express.Router();
 const crypto = require("crypto");
-const pool = require("./pool");
+const pool = require("../config/database");
+const logger = require("../config/logger");
 
 // ======================================================
 // SHIPGLOBAL CONFIGURATION
@@ -170,7 +171,7 @@ async function sellerAuth(req, res, next) {
     req.sellerId = rows[0].seller_id;
     next();
   } catch (error) {
-    console.error("[COURIER AUTH]", error);
+    logger.error({ err: error }, "Courier seller authentication failed");
 
     return res.status(500).json({
       success: false,
@@ -289,16 +290,19 @@ try {
   data = { rawResponse };
 }
 
-console.log("[SHIPGLOBAL RATE DEBUG]", {
-  httpStatus: response.status,
-  response: data,
-});
+logger.info(
+  {
+    httpStatus: response.status,
+    serviceCount: Array.isArray(data.services) ? data.services.length : 0
+  },
+  "ShipGlobal rate response received"
+);
 
     if (!response.ok || data.success === false) {
-      console.error("[SHIPGLOBAL RATE ERROR]", {
-        status: response.status,
-        response: data,
-      });
+      logger.error(
+        { httpStatus: response.status },
+        "ShipGlobal rate API request failed"
+      );
 
       return res.status(502).json({
         success: false,
@@ -336,7 +340,7 @@ console.log("[SHIPGLOBAL RATE DEBUG]", {
       providerResponse: data,
     });
   } catch (error) {
-    console.error("[SHIPGLOBAL RATES]", error);
+    logger.error({ err: error }, "Fetching ShipGlobal rates failed");
 
     return res.status(500).json({
       success: false,
@@ -700,10 +704,10 @@ try {
   data = { rawResponse };
 }
 
-console.log("[SHIPGLOBAL RATE DEBUG]", {
-  httpStatus: response.status,
-  response: data,
-});
+logger.info(
+  { httpStatus: response.status },
+  "ShipGlobal booking response received"
+);
 
     const providerSuccess = getProviderSuccess(response, data);
 
@@ -765,10 +769,10 @@ console.log("[SHIPGLOBAL RATE DEBUG]", {
     );
 
     if (!providerSuccess) {
-      console.error("[SHIPGLOBAL BOOKING FAILED]", {
-        httpStatus: response.status,
-        response: data,
-      });
+      logger.error(
+        { httpStatus: response.status },
+        "ShipGlobal booking was rejected"
+      );
 
       return res.status(502).json({
         success: false,
@@ -806,7 +810,7 @@ console.log("[SHIPGLOBAL RATE DEBUG]", {
       providerResponse: data,
     });
   } catch (error) {
-    console.error("[SHIPGLOBAL BOOKING ERROR]", error);
+    logger.error({ err: error }, "ShipGlobal booking process failed");
 
     return res.status(500).json({
       success: false,

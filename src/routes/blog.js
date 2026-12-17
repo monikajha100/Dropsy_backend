@@ -1,6 +1,7 @@
 const express = require("express");
-const pool = require("./pool");
-const upload = require("./multer");
+const pool = require("../config/database");
+const upload = require("../middleware/fileUpload/blogImageUpload");
+const logger = require("../config/logger");
 // const verifyToken = require("./middleware/verifyToken"); // login system bante hi ye wapas enable karna
 
 const router = express.Router();
@@ -218,12 +219,15 @@ router.post(
       // Commit
       await conn.commit();
 
-      console.log("Blog saved successfully:", {
-        id: blogId,
-        slug,
-        bannerImage,
-        status,
-      });
+      logger.info(
+        {
+          id: blogId,
+          slug,
+          bannerImage,
+          status,
+        },
+        "Blog saved successfully"
+      );
 
       return res.json({
         status: true,
@@ -236,14 +240,14 @@ router.post(
         bannerImage,
       });
     } catch (err) {
-      console.error("FAILED TO SAVE BLOG:", err);
+      logger.error({ err }, "Saving blog failed");
 
       // Rollback if connection exists
       if (conn) {
         try {
           await conn.rollback();
         } catch (rollbackError) {
-          console.error("Rollback error:", rollbackError);
+          logger.error({ err: rollbackError }, "Blog transaction rollback failed");
         }
       }
 
@@ -329,7 +333,7 @@ router.get("/blogs/display_all", /* verifyToken, */ async (req, res) => {
       data: normalized,
     });
   } catch (err) {
-    console.error("FAILED TO FETCH BLOGS:", err);
+    logger.error({ err }, "Fetching blogs failed");
     return res.status(200).json({
       status: false,
       message: "Database Error..Pls Contact DBA...",
@@ -383,7 +387,7 @@ router.get("/blogs/:id", /* verifyToken, */ async (req, res) => {
       },
     });
   } catch (err) {
-    console.error("FAILED TO FETCH BLOG:", err);
+    logger.error({ err }, "Fetching blog failed");
     return res.status(200).json({
       status: false,
       message: "Database Error..Pls Contact DBA...",
@@ -424,12 +428,12 @@ router.delete("/blogs/:id", /* verifyToken, */ async (req, res) => {
       message: "Blog deleted successfully",
     });
   } catch (err) {
-    console.error("FAILED TO DELETE BLOG:", err);
+    logger.error({ err }, "Deleting blog failed");
     if (conn) {
       try {
         await conn.rollback();
       } catch (rollbackError) {
-        console.error("Rollback error:", rollbackError);
+        logger.error({ err: rollbackError }, "Blog transaction rollback failed");
       }
     }
     return res.status(200).json({

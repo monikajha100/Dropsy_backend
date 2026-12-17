@@ -1,25 +1,18 @@
 
 const express = require("express");
 const router = express.Router();
-const pool = require("./pool");
+const pool = require("../config/database");
+const logger = require("../config/logger");
 
 const crypto = require("crypto");
 const fs = require("fs");
-const path = require("path");
-const multer = require("multer");
+const { upload } = require("../middleware/fileUpload/supportAttachmentUpload");
 
 // ======================================================
 // CONFIGURATION
 // ======================================================
 
-const MAX_FILE_SIZE = 5 * 1024 * 1024;
 const MAX_MESSAGE_LENGTH = 500;
-
-const UPLOAD_DIR = path.resolve(__dirname, "../../uploads");
-
-if (!fs.existsSync(UPLOAD_DIR)) {
-  fs.mkdirSync(UPLOAD_DIR, { recursive: true });
-}
 
 // ======================================================
 // SELLER AUTHENTICATION
@@ -71,7 +64,7 @@ async function authenticateSeller(req, res, next) {
 
     next();
   } catch (error) {
-    console.error("TICKET SELLER AUTH ERROR:", error);
+    logger.error({ err: error }, "Ticket seller authentication failed");
 
     return res.status(500).json({
       success: false,
@@ -84,49 +77,6 @@ async function authenticateSeller(req, res, next) {
 // FILE UPLOAD
 // JPG / PNG / PDF - MAX 5 MB
 // ======================================================
-
-const storage = multer.diskStorage({
-  destination: (req, file, cb) => {
-    cb(null, UPLOAD_DIR);
-  },
-
-  filename: (req, file, cb) => {
-    const extensions = {
-      "image/jpeg": ".jpg",
-      "image/png": ".png",
-      "application/pdf": ".pdf",
-    };
-
-    const extension = extensions[file.mimetype];
-
-    if (!extension) {
-      return cb(new Error("Only JPG, PNG and PDF files are allowed."));
-    }
-
-    cb(null, `${crypto.randomUUID()}${extension}`);
-  },
-});
-
-const upload = multer({
-  storage,
-  limits: {
-    fileSize: MAX_FILE_SIZE,
-    files: 1,
-  },
-  fileFilter: (req, file, cb) => {
-    const allowed = [
-      "image/jpeg",
-      "image/png",
-      "application/pdf",
-    ];
-
-    if (!allowed.includes(file.mimetype)) {
-      return cb(new Error("Only JPG, PNG and PDF files are allowed."));
-    }
-
-    cb(null, true);
-  },
-});
 
 // ======================================================
 // HELPERS
@@ -313,10 +263,7 @@ router.post(
           ]
         );
       } catch (notificationError) {
-        console.error(
-          "TICKET NOTIFICATION ERROR:",
-          notificationError
-        );
+        logger.error({ err: notificationError }, "Ticket notification failed");
       }
 
       return res.status(201).json({
@@ -341,13 +288,13 @@ router.post(
         try {
           await connection.rollback();
         } catch (rollbackError) {
-          console.error("TICKET ROLLBACK ERROR:", rollbackError);
+          logger.error({ err: rollbackError }, "Ticket transaction rollback failed");
         }
       }
 
       removeUploadedFile(req.file);
 
-      console.error("CREATE SUPPORT TICKET ERROR:", error);
+      logger.error({ err: error }, "Creating support ticket failed");
 
       return res.status(500).json({
         success: false,
@@ -394,7 +341,7 @@ router.get("/my", authenticateSeller, async (req, res) => {
       tickets,
     });
   } catch (error) {
-    console.error("FETCH SELLER TICKETS ERROR:", error);
+    logger.error({ err: error }, "Fetching seller tickets failed");
 
     return res.status(500).json({
       success: false,
@@ -470,7 +417,7 @@ router.get("/:id", authenticateSeller, async (req, res) => {
       replies,
     });
   } catch (error) {
-    console.error("FETCH TICKET CONVERSATION ERROR:", error);
+    logger.error({ err: error }, "Fetching ticket conversation failed");
 
     return res.status(500).json({
       success: false,
@@ -615,13 +562,13 @@ router.post(
         try {
           await connection.rollback();
         } catch (rollbackError) {
-          console.error("REPLY ROLLBACK ERROR:", rollbackError);
+          logger.error({ err: rollbackError }, "Ticket reply rollback failed");
         }
       }
 
       removeUploadedFile(req.file);
 
-      console.error("SELLER TICKET REPLY ERROR:", error);
+      logger.error({ err: error }, "Replying to support ticket failed");
 
       return res.status(500).json({
         success: false,
@@ -707,7 +654,7 @@ router.patch("/:id/status", authenticateSeller, async (req, res) => {
       },
     });
   } catch (error) {
-    console.error("SELLER TICKET STATUS UPDATE ERROR:", error);
+    logger.error({ err: error }, "Updating support ticket status failed");
 
     return res.status(500).json({
       success: false,

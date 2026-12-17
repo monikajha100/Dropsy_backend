@@ -1,7 +1,8 @@
 
 const express = require("express");
 const router = express.Router();
-const pool = require("./pool");
+const pool = require("../config/database");
+const logger = require("../config/logger");
 
 // ======================================================
 // GENERATE UNIQUE ENROLLMENT NUMBER
@@ -152,7 +153,7 @@ router.post("/register", async (req, res) => {
       seller: saved[0],
     });
   } catch (error) {
-    console.error("SELLER REGISTER ERROR:", error);
+    logger.error({ err: error }, "Registering seller failed");
 
     return res.status(500).json({
       success: false,
@@ -232,7 +233,7 @@ router.post("/login", async (req, res) => {
       seller,
     });
   } catch (error) {
-    console.error("SELLER LOGIN ERROR:", error);
+    logger.error({ err: error }, "Seller login failed");
 
     return res.status(500).json({
       success: false,
@@ -277,7 +278,7 @@ router.get("/all", async (req, res) => {
       sellers: rows,
     });
   } catch (error) {
-    console.error("FETCH SELLERS ERROR:", error);
+    logger.error({ err: error }, "Fetching sellers failed");
 
     return res.status(500).json({
       success: false,
@@ -394,7 +395,7 @@ router.post("/payment-success", async (req, res) => {
       email: seller.email,
     });
   } catch (error) {
-    console.error("SELLER PAYMENT ERROR:", error);
+    logger.error({ err: error }, "Seller payment failed");
 
     return res.status(500).json({
       success: false,

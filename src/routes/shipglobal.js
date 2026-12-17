@@ -2,7 +2,8 @@
 const express = require("express");
 const router = express.Router();
 const crypto = require("crypto");
-const pool = require("./pool");
+const pool = require("../config/database");
+const logger = require("../config/logger");
 
 const LABELS_URL = "https://labels.shipglobal.in/api/v1";
 
@@ -51,7 +52,7 @@ async function sellerAuth(req, res, next) {
 
     next();
   } catch (error) {
-    console.error("[SHIPGLOBAL SELLER AUTH]", error);
+    logger.error({ err: error }, "ShipGlobal seller authentication failed");
 
     return res.status(500).json({
       success: false,
@@ -336,7 +337,7 @@ router.post("/labels/login", async (req, res) => {
 
     return res.status(response.status).json(data);
   } catch (error) {
-    console.error("[SHIPGLOBAL LOGIN]", error);
+    logger.error({ err: error }, "ShipGlobal label portal login failed");
 
     return res.status(500).json({
       success: false,
@@ -449,14 +450,15 @@ router.post("/labels/addOrder", async (req, res) => {
       responsePayload: data,
     });
 
-    console.log("[SHIPGLOBAL ADD ORDER RESULT]", {
-      sellerId,
-      orderId,
-      shipmentId,
-      successful,
-      trackingNumber: details.trackingNumber,
-      labelUrl: details.labelUrl,
-    });
+    logger.info(
+      {
+        sellerId,
+        orderId,
+        shipmentId,
+        successful,
+      },
+      "ShipGlobal order submission completed"
+    );
 
     return res.status(response.status).json({
       success: successful,
@@ -468,7 +470,7 @@ router.post("/labels/addOrder", async (req, res) => {
       data,
     });
   } catch (error) {
-    console.error("[SHIPGLOBAL ADD ORDER]", error);
+    logger.error({ err: error }, "Creating ShipGlobal shipment failed");
 
     return res.status(500).json({
       success: false,
@@ -589,7 +591,7 @@ router.post("/labels/processDestination", async (req, res) => {
       data,
     });
   } catch (error) {
-    console.error("[SHIPGLOBAL PROCESS DESTINATION]", error);
+    logger.error({ err: error }, "Processing ShipGlobal destination failed");
 
     return res.status(500).json({
       success: false,
@@ -682,7 +684,7 @@ router.post("/labels/downloadLabel", async (req, res) => {
 
     return res.send(buffer);
   } catch (error) {
-    console.error("[SHIPGLOBAL DOWNLOAD LABEL]", error);
+    logger.error({ err: error }, "Downloading ShipGlobal label failed");
 
     return res.status(500).json({
       success: false,
@@ -724,7 +726,7 @@ router.get("/shipments", async (req, res) => {
       data: rows,
     });
   } catch (error) {
-    console.error("[SHIPGLOBAL SHIPMENTS]", error);
+    logger.error({ err: error }, "Fetching ShipGlobal shipments failed");
 
     return res.status(500).json({
       success: false,
@@ -767,7 +769,7 @@ router.get("/shipments/:id", async (req, res) => {
       data: shipment,
     });
   } catch (error) {
-    console.error("[SHIPGLOBAL SHIPMENT DETAIL]", error);
+    logger.error({ err: error }, "Fetching ShipGlobal shipment detail failed");
 
     return res.status(500).json({
       success: false,
