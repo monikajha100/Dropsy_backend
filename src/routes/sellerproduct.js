@@ -13,8 +13,8 @@ const MAX_FILE_SIZE = 5 * 1024 * 1024;
 const MAX_IMAGES = 4;
 
 const UPLOAD_DIR = path.resolve(
-  __dirname,
-  "../../uploads/products"
+  process.env.PRODUCT_UPLOAD_DIR ||
+    path.join(__dirname, "../../uploads/products")
 );
 
 if (!fs.existsSync(UPLOAD_DIR)) {
