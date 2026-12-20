@@ -197,6 +197,85 @@ router.get("/orders", async (req, res) => {
 // seller_id, month, type, search
 // ======================================================
 
+
+// ======================================================
+// ADMIN: FETCH REAL SELLER PRODUCT PURCHASES
+// GET /api/admin/seller-purchases
+// ======================================================
+
+router.get("/seller-purchases", verifyAdmin, async (req, res) => {
+  try {
+    const { seller_id, month, search } = req.query;
+
+    let sql = `
+      SELECT
+        t.id AS transaction_id,
+        t.seller_id,
+        s.fullName AS seller_name,
+        s.email AS seller_email,
+        s.enrollmentNumber AS enrollment_number,
+        t.amount,
+        t.reason,
+        t.reference_type,
+        t.reference_id,
+        t.status,
+        t.created_at AS purchase_date
+      FROM seller_transactions t
+      LEFT JOIN sellers s ON s.id = t.seller_id
+      WHERE
+        t.reference_type = 'product_purchase'
+        AND t.transaction_type = 'debit'
+        AND t.status = 'success'
+    `;
+
+    const params = [];
+
+    if (seller_id && seller_id !== "all") {
+      sql += " AND t.seller_id = ?";
+      params.push(Number(seller_id));
+    }
+
+    if (month && month !== "all") {
+      sql += " AND DATE_FORMAT(t.created_at, '%Y-%m') = ?";
+      params.push(month);
+    }
+
+    if (search && String(search).trim()) {
+      const value = `%${String(search).trim()}%`;
+
+      sql += `
+        AND (
+          s.fullName LIKE ?
+          OR s.email LIKE ?
+          OR s.enrollmentNumber LIKE ?
+          OR t.reason LIKE ?
+        )
+      `;
+
+      params.push(value, value, value, value);
+    }
+
+    sql += " ORDER BY t.created_at DESC, t.id DESC";
+
+    const [rows] = await pool.query(sql, params);
+
+    return res.status(200).json({
+      success: true,
+      message: "Real seller purchases fetched successfully",
+      count: rows.length,
+      data: rows,
+    });
+
+  } catch (error) {
+    console.error("SELLER PURCHASE GST API ERROR:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Seller purchases fetch nahi ho sake.",
+      error: error.message,
+    });
+  }
+});
 router.get("/gst-ledger", verifyAdmin, async (req, res) => {
   try {
     const { seller_id, month, type, search } = req.query;

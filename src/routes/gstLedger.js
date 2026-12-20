@@ -1,4 +1,3 @@
-
 const express = require("express");
 const router = express.Router();
 const pool = require("./pool");
@@ -211,6 +210,16 @@ function calculateGST(taxableAmount, gstRate, supplyType) {
 // VALIDATION
 // ======================================================
 
+// "sales" / "SALE" / "purchase" -> "Sales" / "Purchase"
+function normalizeTransactionType(value) {
+    const v = String(value || "").trim().toLowerCase();
+
+    if (["sales", "sale"].includes(v)) return "Sales";
+    if (["purchase", "purchases"].includes(v)) return "Purchase";
+
+    return value;
+}
+
 function validateTransaction(body) {
     const {
         transaction_date,
@@ -400,7 +409,7 @@ router.get("/", authenticateSeller, async (req, res) => {
 });
 
 // ======================================================
-// ADMIN GET ALL GST LEDGER
+// ADMIN GET ALL GST LEDGER (ALL SELLERS)
 // GET /api/gst-ledger/admin
 // ======================================================
 
@@ -455,6 +464,136 @@ router.get("/admin", verifyAdmin, async (req, res) => {
 });
 
 // ======================================================
+// ADMIN ADD GST TRANSACTION (FOR ANY SELLER)  [NEW]
+// POST /api/gst-ledger/admin
+// ======================================================
+
+router.post(
+    "/admin",
+    verifyAdmin,
+    handleInvoiceUpload,
+    async (req, res) => {
+        try {
+            const body = req.body || {};
+
+            body.transaction_type = normalizeTransactionType(
+                body.transaction_type
+            );
+
+            const sellerId = Number(body.seller_id);
+
+            if (!Number.isInteger(sellerId) || sellerId < 1) {
+                if (req.file) fs.unlink(req.file.path, () => {});
+
+                return res.status(400).json({
+                    success: false,
+                    message: "Valid seller_id is required.",
+                });
+            }
+
+            const [sellerRows] = await pool.query(
+                "SELECT id FROM sellers WHERE id = ? LIMIT 1",
+                [sellerId]
+            );
+
+            if (!sellerRows.length) {
+                if (req.file) fs.unlink(req.file.path, () => {});
+
+                return res.status(404).json({
+                    success: false,
+                    message: "Seller not found.",
+                });
+            }
+
+            const validationError = validateTransaction(body);
+
+            if (validationError) {
+                if (req.file) fs.unlink(req.file.path, () => {});
+
+                return res.status(400).json({
+                    success: false,
+                    message: validationError,
+                });
+            }
+
+            const taxable = Number(body.taxable_amount);
+            const rate = Number(body.gst_rate ?? 18);
+            const supply = body.supply_type || "within";
+
+            const gst = calculateGST(taxable, rate, supply);
+
+            const status = body.payment_status || "Unpaid";
+
+            const paid = getPaymentDetails(
+                status,
+                body.paid_amount,
+                gst.totalAmount
+            );
+
+            const invoiceCopy = req.file
+                ? `uploads/gst-ledger/${req.file.filename}`
+                : null;
+
+            const [result] = await pool.query(
+                `INSERT INTO gst_ledger (
+                    seller_id, transaction_date, invoice_number,
+                    party_name, transaction_type, taxable_amount,
+                    cgst, sgst, igst, total_amount, notes, gstin,
+                    party_state, gst_rate, supply_type,
+                    payment_status, paid_amount, payment_mode,
+                    invoice_copy
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                [
+                    sellerId,
+                    body.transaction_date,
+                    body.invoice_number.trim(),
+                    body.party_name.trim(),
+                    body.transaction_type,
+                    taxable,
+                    gst.cgst,
+                    gst.sgst,
+                    gst.igst,
+                    gst.totalAmount,
+                    typeof body.notes === "string"
+                        ? body.notes.trim()
+                        : "",
+                    body.gstin ? body.gstin.trim().toUpperCase() : null,
+                    body.party_state ? body.party_state.trim() : null,
+                    rate,
+                    supply,
+                    status,
+                    paid,
+                    body.payment_mode ? body.payment_mode.trim() : null,
+                    invoiceCopy,
+                ]
+            );
+
+            const [rows] = await pool.query(
+                "SELECT * FROM gst_ledger WHERE id = ? LIMIT 1",
+                [result.insertId]
+            );
+
+            return res.status(201).json({
+                success: true,
+                message: "GST transaction successfully save ho gaya.",
+                data: rows[0],
+            });
+
+        } catch (error) {
+            if (req.file) fs.unlink(req.file.path, () => {});
+
+            console.error("GST ADMIN POST ERROR:", error);
+
+            return res.status(400).json({
+                success: false,
+                message:
+                    error.message || "GST transaction save nahi ho saka.",
+            });
+        }
+    }
+);
+
+// ======================================================
 // SELLER ADD GST TRANSACTION
 // POST /api/gst-ledger
 // ======================================================
@@ -466,6 +605,10 @@ router.post(
     async (req, res) => {
         try {
             const body = req.body || {};
+
+            body.transaction_type = normalizeTransactionType(
+                body.transaction_type
+            );
 
             const validationError = validateTransaction(body);
 
@@ -634,6 +777,11 @@ router.put(
             }
 
             const body = req.body || {};
+
+            body.transaction_type = normalizeTransactionType(
+                body.transaction_type
+            );
+
             const validationError = validateTransaction(body);
 
             if (validationError) {
