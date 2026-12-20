@@ -288,26 +288,89 @@ router.get("/seller-purchases", verifyAdmin, async (req, res) => {
     });
   }
 });
+
 router.get("/gst-ledger", verifyAdmin, async (req, res) => {
   try {
     const { seller_id, month, type, search } = req.query;
 
     let sql = `
       SELECT
-        g.*,
-        s.fullName AS seller_name,
-        s.email AS seller_email,
-        s.enrollmentNumber AS enrollment_number
-      FROM gst_ledger g
-      LEFT JOIN sellers s
-        ON s.id = g.seller_id
+        x.*,
+        x.amount AS total_amount,
+        ROUND(x.amount / NULLIF(x.quantity, 0), 2) AS price,
+        ROUND(x.amount / NULLIF(1 + (x.gst_rate / 100), 0), 2) AS taxable_amount,
+        ROUND(
+          x.amount -
+          (x.amount / NULLIF(1 + (x.gst_rate / 100), 0)),
+          2
+        ) AS gst_amount
+      FROM (
+        SELECT
+          t.id,
+          t.id AS transaction_id,
+          t.seller_id,
+          s.fullName AS seller_name,
+          s.email AS seller_email,
+          s.enrollmentNumber AS enrollment_number,
+          s.mobile AS seller_mobile,
+
+          t.reference_id AS assignment_id,
+          a.product_id,
+
+          COALESCE(
+            a.product_name,
+            TRIM(
+              SUBSTRING_INDEX(
+                SUBSTRING_INDEX(t.reason, 'Product purchase: ', -1),
+                ' | SKU:', 1
+              )
+            )
+          ) AS product_name,
+
+          a.sku,
+          a.category_name,
+
+          GREATEST(
+            CAST(
+              SUBSTRING_INDEX(
+                SUBSTRING_INDEX(t.reason, 'Quantity: ', -1),
+                ' | ',
+                1
+              ) AS UNSIGNED
+            ),
+            1
+          ) AS quantity,
+
+          t.amount,
+
+          0 AS gst_rate,
+
+          DATE_FORMAT(t.created_at, '%Y-%m-%d') AS purchase_date,
+          t.created_at AS transaction_date,
+
+          'Purchase' AS transaction_type,
+          'Purchased' AS status,
+          t.reason AS notes
+
+        FROM seller_transactions t
+
+        LEFT JOIN sellers s
+          ON s.id = t.seller_id
+
+        LEFT JOIN seller_product_assignments a
+          ON a.id = t.reference_id
+
+        WHERE t.reference_type = 'product_purchase'
+          AND t.transaction_type = 'debit'
+          AND t.status = 'success'
+      ) x
       WHERE 1 = 1
     `;
 
     const params = [];
 
-    // Filter by seller
-    if (seller_id) {
+    // ALL SELLERS BY DEFAULT
+    if (seller_id && seller_id !== "all") {
       if (!/^\d+$/.test(String(seller_id))) {
         return res.status(400).json({
           success: false,
@@ -315,52 +378,38 @@ router.get("/gst-ledger", verifyAdmin, async (req, res) => {
         });
       }
 
-      sql += " AND g.seller_id = ?";
+      sql += " AND x.seller_id = ?";
       params.push(Number(seller_id));
     }
 
-    // Filter by month: YYYY-MM
-    if (month) {
-      if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(String(month))) {
-        return res.status(400).json({
-          success: false,
-          message: "Month format must be YYYY-MM",
-        });
-      }
-
-      sql += `
-        AND DATE_FORMAT(g.transaction_date, '%Y-%m') = ?
-      `;
-
+    if (month && month !== "all") {
+      sql += " AND DATE_FORMAT(x.transaction_date, '%Y-%m') = ?";
       params.push(month);
     }
 
-    // Filter by transaction type
-    if (type) {
-      if (!["Sales", "Purchase"].includes(String(type))) {
+    if (type && type !== "all") {
+      if (!["Sales", "Purchase"].includes(type)) {
         return res.status(400).json({
           success: false,
-          message: "Type must be Sales or Purchase",
+          message: "Invalid transaction type",
         });
       }
 
-      sql += " AND g.transaction_type = ?";
+      sql += " AND x.transaction_type = ?";
       params.push(type);
     }
 
-    // Search invoice, party, GSTIN, notes and seller
     if (search && String(search).trim()) {
       const value = `%${String(search).trim()}%`;
 
       sql += `
         AND (
-          g.invoice_number LIKE ?
-          OR g.party_name LIKE ?
-          OR g.gstin LIKE ?
-          OR g.notes LIKE ?
-          OR s.fullName LIKE ?
-          OR s.email LIKE ?
-          OR s.enrollmentNumber LIKE ?
+          x.seller_name LIKE ?
+          OR x.seller_email LIKE ?
+          OR x.seller_mobile LIKE ?
+          OR x.enrollment_number LIKE ?
+          OR x.product_name LIKE ?
+          OR x.sku LIKE ?
         )
       `;
 
@@ -370,42 +419,21 @@ router.get("/gst-ledger", verifyAdmin, async (req, res) => {
         value,
         value,
         value,
-        value,
         value
       );
     }
 
-    sql += `
-      ORDER BY g.transaction_date DESC, g.id DESC
-    `;
+    sql += " ORDER BY x.transaction_date DESC, x.id DESC";
 
     const [rows] = await pool.query(sql, params);
 
-    // Summary of fetched records
     const summary = rows.reduce(
       (acc, row) => {
         const amount = Number(row.total_amount || 0);
-        const taxable = Number(row.taxable_amount || 0);
-        const gst = Number(
-          row.cgst || 0
-        ) + Number(
-          row.sgst || 0
-        ) + Number(
-          row.igst || 0
-        );
 
         acc.total_transactions += 1;
-        acc.total_taxable_amount += taxable;
-        acc.total_gst += gst;
         acc.total_invoice_amount += amount;
-
-        if (row.transaction_type === "Sales") {
-          acc.total_sales += amount;
-        }
-
-        if (row.transaction_type === "Purchase") {
-          acc.total_purchase += amount;
-        }
+        acc.total_purchase += amount;
 
         return acc;
       },
@@ -419,21 +447,16 @@ router.get("/gst-ledger", verifyAdmin, async (req, res) => {
       }
     );
 
-    Object.keys(summary).forEach((key) => {
-      if (key !== "total_transactions") {
-        summary[key] = Number(summary[key].toFixed(2));
-      }
-    });
-
     return res.status(200).json({
       success: true,
-      message: "GST Ledger fetched successfully",
+      message: "Overall seller purchases fetched successfully",
       count: rows.length,
       summary,
       data: rows,
     });
+
   } catch (error) {
-    console.error("ADMIN GST LEDGER FETCH ERROR:", error);
+    console.error("ADMIN OVERALL GST LEDGER ERROR:", error);
 
     return res.status(500).json({
       success: false,
@@ -443,10 +466,6 @@ router.get("/gst-ledger", verifyAdmin, async (req, res) => {
   }
 });
 
-// ======================================================
-// ADMIN: FETCH ALL SELLERS FOR GST DROPDOWN
-// GET /admin/sellers
-// ======================================================
 
 router.get("/sellers", verifyAdmin, async (req, res) => {
   try {
