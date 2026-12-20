@@ -202,60 +202,73 @@ router.get("/orders", async (req, res) => {
 // ADMIN: FETCH REAL SELLER PRODUCT PURCHASES
 // GET /api/admin/seller-purchases
 // ======================================================
-
 router.get("/seller-purchases", verifyAdmin, async (req, res) => {
   try {
     const { seller_id, month, search } = req.query;
 
     let sql = `
-      SELECT
-        t.id AS transaction_id,
-        t.seller_id,
-        s.fullName AS seller_name,
-        s.email AS seller_email,
-        s.enrollmentNumber AS enrollment_number,
-        t.amount,
-        t.reason,
-        t.reference_type,
-        t.reference_id,
-        t.status,
-        t.created_at AS purchase_date
-      FROM seller_transactions t
-      LEFT JOIN sellers s ON s.id = t.seller_id
-      WHERE
-        t.reference_type = 'product_purchase'
-        AND t.transaction_type = 'debit'
-        AND t.status = 'success'
+      SELECT x.*, ROUND(x.amount / x.quantity, 2) AS price
+      FROM (
+        SELECT
+          t.id,
+          t.id AS transaction_id,
+          t.seller_id,
+          s.fullName AS seller_name,
+          s.email AS seller_email,
+          s.enrollmentNumber AS enrollment_number,
+          t.reference_id AS assignment_id,
+          a.product_id,
+          COALESCE(
+            a.product_name,
+            TRIM(SUBSTRING_INDEX(
+              SUBSTRING_INDEX(t.reason, 'Product purchase: ', -1),
+              ' | SKU:', 1
+            ))
+          ) AS product_name,
+          a.sku,
+          a.category_name,
+          GREATEST(
+            CAST(SUBSTRING_INDEX(t.reason, 'Quantity: ', -1) AS UNSIGNED),
+            1
+          ) AS quantity,
+          t.amount,
+          DATE_FORMAT(t.created_at, '%Y-%m-%d') AS purchase_date,
+          'Purchased' AS status
+        FROM seller_transactions t
+        LEFT JOIN sellers s ON s.id = t.seller_id
+        LEFT JOIN seller_product_assignments a ON a.id = t.reference_id
+        WHERE t.reference_type = 'product_purchase'
+          AND t.transaction_type = 'debit'
+          AND t.status = 'success'
+      ) x
+      WHERE 1 = 1
     `;
 
     const params = [];
 
     if (seller_id && seller_id !== "all") {
-      sql += " AND t.seller_id = ?";
+      sql += " AND x.seller_id = ?";
       params.push(Number(seller_id));
     }
 
     if (month && month !== "all") {
-      sql += " AND DATE_FORMAT(t.created_at, '%Y-%m') = ?";
+      sql += " AND LEFT(x.purchase_date, 7) = ?";
       params.push(month);
     }
 
     if (search && String(search).trim()) {
       const value = `%${String(search).trim()}%`;
-
       sql += `
         AND (
-          s.fullName LIKE ?
-          OR s.email LIKE ?
-          OR s.enrollmentNumber LIKE ?
-          OR t.reason LIKE ?
+          x.seller_name LIKE ? OR x.seller_email LIKE ?
+          OR x.enrollment_number LIKE ? OR x.product_name LIKE ?
+          OR x.sku LIKE ?
         )
       `;
-
-      params.push(value, value, value, value);
+      params.push(value, value, value, value, value);
     }
 
-    sql += " ORDER BY t.created_at DESC, t.id DESC";
+    sql += " ORDER BY x.purchase_date DESC, x.id DESC";
 
     const [rows] = await pool.query(sql, params);
 
@@ -265,7 +278,6 @@ router.get("/seller-purchases", verifyAdmin, async (req, res) => {
       count: rows.length,
       data: rows,
     });
-
   } catch (error) {
     console.error("SELLER PURCHASE GST API ERROR:", error);
 
