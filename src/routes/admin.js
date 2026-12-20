@@ -202,84 +202,152 @@ router.get("/orders", async (req, res) => {
 // ADMIN: FETCH REAL SELLER PRODUCT PURCHASES
 // GET /api/admin/seller-purchases
 // ======================================================
-router.get("/seller-purchases", verifyAdmin, async (req, res) => {
+
+// ======================================================
+// ADMIN: FETCH ALL REAL SELLER PRODUCT PURCHASES
+// GET /api/admin/seller-purchases
+// ======================================================
+
+rrouter.get("/seller-purchases", verifyAdmin, async (req, res) => {
   try {
     const { seller_id, month, search } = req.query;
 
     let sql = `
-      SELECT x.*, ROUND(x.amount / x.quantity, 2) AS price
-      FROM (
-        SELECT
-          t.id,
-          t.id AS transaction_id,
-          t.seller_id,
-          s.fullName AS seller_name,
-          s.email AS seller_email,
-          s.enrollmentNumber AS enrollment_number,
-          t.reference_id AS assignment_id,
-          a.product_id,
-          COALESCE(
-            a.product_name,
-            TRIM(SUBSTRING_INDEX(
-              SUBSTRING_INDEX(t.reason, 'Product purchase: ', -1),
-              ' | SKU:', 1
-            ))
-          ) AS product_name,
-          a.sku,
-          a.category_name,
+      SELECT
+        t.id,
+        t.id AS transaction_id,
+        t.seller_id,
+
+        COALESCE(
+          NULLIF(s.fullName, ''),
+          CONCAT('Seller #', t.seller_id)
+        ) AS seller_name,
+
+        COALESCE(s.email, '') AS seller_email,
+        COALESCE(s.mobile, '') AS seller_mobile,
+        COALESCE(s.enrollmentNumber, '') AS enrollment_number,
+        COALESCE(s.gstNumber, '') AS gst_number,
+
+        t.reference_id AS product_id,
+        t.reference_id AS assignment_id,
+
+        COALESCE(p.product_name, 'Product') AS product_name,
+        COALESCE(p.sku_code, '') AS sku,
+        COALESCE(p.category_name, '') AS category_name,
+        COALESCE(p.subcategory_name, '') AS subcategory_name,
+        COALESCE(p.product_image, '') AS product_image,
+
+        COALESCE(p.wholesale_price, 0) AS wholesale_price,
+        COALESCE(p.price, 0) AS product_price,
+
+        GREATEST(
+          CAST(
+            SUBSTRING_INDEX(
+              SUBSTRING_INDEX(t.reason, 'Quantity: ', -1),
+              ' | ',
+              1
+            ) AS UNSIGNED
+          ),
+          1
+        ) AS quantity,
+
+        CAST(t.amount AS DECIMAL(12,2)) AS amount,
+
+        ROUND(
+          CAST(t.amount AS DECIMAL(12,2)) /
           GREATEST(
-            CAST(SUBSTRING_INDEX(t.reason, 'Quantity: ', -1) AS UNSIGNED),
+            CAST(
+              SUBSTRING_INDEX(
+                SUBSTRING_INDEX(t.reason, 'Quantity: ', -1),
+                ' | ',
+                1
+              ) AS UNSIGNED
+            ),
             1
-          ) AS quantity,
-          t.amount,
-          DATE_FORMAT(t.created_at, '%Y-%m-%d') AS purchase_date,
-          'Purchased' AS status
-        FROM seller_transactions t
-        LEFT JOIN sellers s ON s.id = t.seller_id
-        LEFT JOIN seller_product_assignments a ON a.id = t.reference_id
-        WHERE t.reference_type = 'product_purchase'
-          AND t.transaction_type = 'debit'
-          AND t.status = 'success'
-      ) x
-      WHERE 1 = 1
+          ),
+          2
+        ) AS price,
+
+        DATE_FORMAT(t.created_at, '%Y-%m-%d') AS purchase_date,
+        t.created_at AS transaction_date,
+        'Purchased' AS status,
+        t.reason AS notes
+
+      FROM seller_transactions t
+
+      LEFT JOIN sellers s
+        ON s.id = t.seller_id
+
+      LEFT JOIN products p
+        ON p.id = t.reference_id
+
+      WHERE LOWER(t.reference_type) = 'product_purchase'
+        AND LOWER(t.transaction_type) = 'debit'
+        AND LOWER(t.status) = 'success'
     `;
 
     const params = [];
 
     if (seller_id && seller_id !== "all") {
-      sql += " AND x.seller_id = ?";
+      if (!/^\d+$/.test(String(seller_id))) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid seller ID",
+        });
+      }
+
+      sql += " AND t.seller_id = ?";
       params.push(Number(seller_id));
     }
 
     if (month && month !== "all") {
-      sql += " AND LEFT(x.purchase_date, 7) = ?";
+      if (!/^\d{4}-\d{2}$/.test(String(month))) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid month format. Use YYYY-MM",
+        });
+      }
+
+      sql += " AND DATE_FORMAT(t.created_at, '%Y-%m') = ?";
       params.push(month);
     }
 
     if (search && String(search).trim()) {
       const value = `%${String(search).trim()}%`;
+
       sql += `
         AND (
-          x.seller_name LIKE ? OR x.seller_email LIKE ?
-          OR x.enrollment_number LIKE ? OR x.product_name LIKE ?
-          OR x.sku LIKE ?
+          s.fullName LIKE ?
+          OR s.email LIKE ?
+          OR s.mobile LIKE ?
+          OR s.enrollmentNumber LIKE ?
+          OR s.gstNumber LIKE ?
+          OR p.product_name LIKE ?
+          OR p.sku_code LIKE ?
+          OR t.reason LIKE ?
         )
       `;
-      params.push(value, value, value, value, value);
+
+      params.push(
+        value, value, value, value,
+        value, value, value, value
+      );
     }
 
-    sql += " ORDER BY x.purchase_date DESC, x.id DESC";
+    sql += " ORDER BY t.created_at DESC, t.id DESC";
 
     const [rows] = await pool.query(sql, params);
 
     return res.status(200).json({
       success: true,
-      message: "Real seller purchases fetched successfully",
+      message: "Seller purchases fetched successfully",
       count: rows.length,
       data: rows,
+      products: rows,
     });
+
   } catch (error) {
-    console.error("SELLER PURCHASE GST API ERROR:", error);
+    console.error("SELLER PURCHASES API ERROR:", error);
 
     return res.status(500).json({
       success: false,
@@ -288,7 +356,6 @@ router.get("/seller-purchases", verifyAdmin, async (req, res) => {
     });
   }
 });
-
 router.get("/gst-ledger", verifyAdmin, async (req, res) => {
   try {
     const { seller_id, month, type, search } = req.query;
