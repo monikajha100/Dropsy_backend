@@ -8,8 +8,7 @@ const pool = require("./pool");
 // SHIPGLOBAL CONFIGURATION
 // ======================================================
 
-
-const API_URL = (
+const API_URL = String(
   process.env.SHIPGLOBAL_API_URL ||
   process.env.SHIPGLOBAL_BASE_URL ||
   "https://app.shipglobal.in/apiv1"
@@ -24,7 +23,6 @@ const API_PASSWORD =
   process.env.SHIPGLOBAL_API_PASSWORD ||
   process.env.SHIPGLOBAL_PASSWORD ||
   "";
-
 
 // ======================================================
 // HELPERS
@@ -85,22 +83,64 @@ function getShipmentType(country) {
   return country === "IN" ? "National" : "International";
 }
 
+// Recursively search nested provider responses.
+function getProviderValue(data, keys) {
+  if (!data || typeof data !== "object") return null;
+
+  const wanted = keys.map((key) => key.toLowerCase());
+
+  for (const [key, value] of Object.entries(data)) {
+    if (
+      wanted.includes(key.toLowerCase()) &&
+      value !== null &&
+      value !== undefined &&
+      value !== ""
+    ) {
+      if (typeof value !== "object") {
+        return String(value);
+      }
+    }
+  }
+
+  for (const value of Object.values(data)) {
+    if (value && typeof value === "object") {
+      const found = getProviderValue(value, keys);
+      if (found) return found;
+    }
+  }
+
+  return null;
+}
+
 function getProviderSuccess(response, data) {
   if (!response.ok || !data || typeof data !== "object") {
     return false;
   }
 
-  if (data.success === false || data.status === "failed") {
+  if (
+    data.success === false ||
+    data.success === 0 ||
+    data.status === false ||
+    data.status === 0
+  ) {
     return false;
   }
 
   const status = text(data.status).toLowerCase();
 
-  const tracking =
-    data.waybill_number ||
-    data.tracking_number ||
-    data.data?.waybill_number ||
-    data.data?.tracking_number;
+  if (
+    ["failed", "failure", "error", "rejected"].includes(status)
+  ) {
+    return false;
+  }
+
+  const tracking = getProviderValue(data, [
+    "waybill_number",
+    "tracking_number",
+    "awb_number",
+    "awb",
+    "tracking_no",
+  ]);
 
   return (
     data.success === true ||
@@ -109,21 +149,108 @@ function getProviderSuccess(response, data) {
   );
 }
 
-function getProviderValue(data, keys) {
-  for (const key of keys) {
-    if (data?.[key] !== undefined && data[key] !== null) {
-      return data[key];
-    }
+async function readProviderResponse(response) {
+  const raw = await response.text();
 
-    if (
-      data?.data?.[key] !== undefined &&
-      data.data[key] !== null
-    ) {
-      return data.data[key];
-    }
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return { rawResponse: raw };
+  }
+}
+
+// ======================================================
+// SAVE / UPDATE SHIPMENT
+// ======================================================
+
+async function saveShipment({
+  sellerId,
+  orderId,
+  orderReference,
+  invoiceNo,
+  service,
+  manifestCode,
+  shipmentStatus,
+  trackingNumber,
+  labelUrl,
+  requestPayload,
+  responsePayload,
+}) {
+  const [existing] = await pool.query(
+    `SELECT id
+     FROM shipglobal_shipments
+     WHERE seller_id = ?
+       AND order_id = ?
+     ORDER BY id DESC
+     LIMIT 1`,
+    [sellerId, orderId]
+  );
+
+  const values = [
+    orderReference,
+    invoiceNo,
+    service,
+    manifestCode,
+    shipmentStatus,
+    trackingNumber,
+    labelUrl,
+    JSON.stringify(requestPayload),
+    JSON.stringify(responsePayload),
+  ];
+
+  if (existing.length) {
+    await pool.query(
+      `UPDATE shipglobal_shipments
+       SET provider = 'ShipGlobal',
+           order_reference = ?,
+           invoice_no = ?,
+           service = ?,
+           manifest_code = ?,
+           shipment_status = ?,
+           tracking_number = COALESCE(?, tracking_number),
+           label_url = COALESCE(?, label_url),
+           request_payload = ?,
+           response_payload = ?,
+           updated_at = NOW()
+       WHERE id = ?
+         AND seller_id = ?`,
+      [
+        ...values,
+        existing[0].id,
+        sellerId,
+      ]
+    );
+
+    return existing[0].id;
   }
 
-  return null;
+  const [result] = await pool.query(
+    `INSERT INTO shipglobal_shipments
+    (
+      seller_id,
+      order_id,
+      provider,
+      order_reference,
+      invoice_no,
+      service,
+      manifest_code,
+      shipment_status,
+      tracking_number,
+      label_url,
+      request_payload,
+      response_payload,
+      created_at,
+      updated_at
+    )
+    VALUES (?, ?, 'ShipGlobal', ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())`,
+    [
+      sellerId,
+      orderId,
+      ...values,
+    ]
+  );
+
+  return result.insertId;
 }
 
 // ======================================================
@@ -167,7 +294,7 @@ async function sellerAuth(req, res, next) {
       });
     }
 
-    req.sellerId = rows[0].seller_id;
+    req.sellerId = Number(rows[0].seller_id);
     next();
   } catch (error) {
     console.error("[COURIER AUTH]", error);
@@ -182,7 +309,7 @@ async function sellerAuth(req, res, next) {
 router.use(sellerAuth);
 
 // ======================================================
-// WAREHOUSE FETCH
+// WAREHOUSE
 // ======================================================
 
 async function getSellerWarehouse(sellerId, warehouseId) {
@@ -200,7 +327,6 @@ async function getSellerWarehouse(sellerId, warehouseId) {
     );
   }
 
-  // Fallback for old orders without warehouse_id
   if (!rows.length) {
     [rows] = await pool.query(
       `SELECT *
@@ -247,7 +373,6 @@ router.get("/rates", async (req, res) => {
       });
     }
 
-    // Rates authentication is kept separate from booking.
     if (!API_USERNAME || !API_PASSWORD) {
       return res.status(500).json({
         success: false,
@@ -279,20 +404,12 @@ router.get("/rates", async (req, res) => {
       }
     );
 
-    const rawResponse = await response.text();
+    const data = await readProviderResponse(response);
 
-let data = {};
-
-try {
-  data = JSON.parse(rawResponse);
-} catch {
-  data = { rawResponse };
-}
-
-console.log("[SHIPGLOBAL RATE DEBUG]", {
-  httpStatus: response.status,
-  response: data,
-});
+    console.log("[SHIPGLOBAL RATE DEBUG]", {
+      httpStatus: response.status,
+      response: data,
+    });
 
     if (!response.ok || data.success === false) {
       console.error("[SHIPGLOBAL RATE ERROR]", {
@@ -305,12 +422,15 @@ console.log("[SHIPGLOBAL RATE DEBUG]", {
         message:
           data.message ||
           `ShipGlobal rate API error (${response.status})`,
+        providerResponse: data,
       });
     }
 
     const services = Array.isArray(data.services)
       ? data.services
-      : [];
+      : Array.isArray(data.data?.services)
+        ? data.data.services
+        : [];
 
     const billedWeight =
       data.billed_weight_unit === "GM"
@@ -341,6 +461,10 @@ console.log("[SHIPGLOBAL RATE DEBUG]", {
     return res.status(500).json({
       success: false,
       message: "ShipGlobal rates could not be fetched",
+      error:
+        process.env.NODE_ENV === "development"
+          ? error.message
+          : undefined,
     });
   }
 });
@@ -383,9 +507,7 @@ router.post("/assign", async (req, res) => {
       });
     }
 
-    // --------------------------------------------------
-    // 1. FETCH SELLER'S ORDER
-    // --------------------------------------------------
+    // 1. FETCH SELLER ORDER
 
     const [orders] = await pool.query(
       `SELECT *
@@ -405,9 +527,29 @@ router.post("/assign", async (req, res) => {
 
     const order = orders[0];
 
-    // --------------------------------------------------
-    // 2. FETCH PICKUP WAREHOUSE
-    // --------------------------------------------------
+    // 2. CHECK EXISTING BOOKING
+
+    const [existing] = await pool.query(
+      `SELECT id, tracking_number, label_url,
+              shipment_status, order_reference
+       FROM shipglobal_shipments
+       WHERE seller_id = ?
+         AND order_id = ?
+         AND shipment_status = 'booked'
+       ORDER BY id DESC
+       LIMIT 1`,
+      [req.sellerId, orderId]
+    );
+
+    if (existing.length) {
+      return res.status(409).json({
+        success: false,
+        message: "This order is already booked with ShipGlobal. Duplicate booking stopped.",
+        shipment: existing[0],
+      });
+    }
+
+    // 3. PICKUP WAREHOUSE
 
     const warehouse = await getSellerWarehouse(
       req.sellerId,
@@ -421,32 +563,7 @@ router.post("/assign", async (req, res) => {
       });
     }
 
-    // --------------------------------------------------
-    // 3. PREVENT DUPLICATE BOOKING
-    // --------------------------------------------------
-
-    const [existing] = await pool.query(
-      `SELECT id, tracking_number, label_url, shipment_status
-       FROM shipglobal_shipments
-       WHERE seller_id = ?
-         AND order_id = ?
-         AND provider = 'ShipGlobal'
-         AND shipment_status = 'booked'
-       LIMIT 1`,
-      [req.sellerId, orderId]
-    );
-
-    if (existing.length) {
-      return res.status(409).json({
-        success: false,
-        message: "This order is already booked with ShipGlobal",
-        shipment: existing[0],
-      });
-    }
-
-    // --------------------------------------------------
-    // 4. CUSTOMER DELIVERY DETAILS
-    // --------------------------------------------------
+    // 4. CUSTOMER DETAILS
 
     const name = splitName(order.customer_name);
 
@@ -458,22 +575,14 @@ router.post("/assign", async (req, res) => {
     if (!/^[A-Z]{2}$/.test(countryCode)) {
       return res.status(400).json({
         success: false,
-        message:
-          "Customer country ISO code missing. International order mein correct country select karein.",
+        message: "Customer country ISO code missing",
       });
     }
 
-    const customerAddress =
-      text(order.customer_address);
-
-    const customerCity =
-      text(order.customer_city);
-
-    const customerPincode =
-      text(order.customer_pincode);
-
-    const customerPhone =
-      text(order.customer_phone);
+    const customerAddress = text(order.customer_address);
+    const customerCity = text(order.customer_city);
+    const customerPincode = text(order.customer_pincode);
+    const customerPhone = text(order.customer_phone);
 
     if (
       !customerAddress ||
@@ -487,9 +596,7 @@ router.post("/assign", async (req, res) => {
       });
     }
 
-    // --------------------------------------------------
     // 5. PRODUCT ITEMS
-    // --------------------------------------------------
 
     const [dbItems] = await pool.query(
       `SELECT
@@ -514,9 +621,7 @@ router.post("/assign", async (req, res) => {
         vendor_order_item_unit_price: String(
           Number(item.price || 0)
         ),
-        vendor_order_item_hsn: text(
-          shipment.hsn_code || ""
-        ),
+        vendor_order_item_hsn: text(shipment.hsn_code || ""),
         vendor_order_item_tax_rate: String(
           shipment.tax_rate ?? 0
         ),
@@ -525,24 +630,22 @@ router.post("/assign", async (req, res) => {
       Array.isArray(shipment.vendor_order_items) &&
       shipment.vendor_order_items.length
     ) {
-      // Temporary fallback for orders whose order_items are empty.
       vendorItems = shipment.vendor_order_items;
     }
 
     if (!vendorItems.length) {
       return res.status(400).json({
         success: false,
-        message:
-          "Order products not found. Add product items before booking courier.",
+        message: "Order products not found. Add product items before booking courier.",
       });
     }
 
-    // --------------------------------------------------
-    // 6. VALIDATE PACKAGE
-    // --------------------------------------------------
+    // 6. PACKAGE DIMENSIONS
 
     const weight = Number(
-      shipment.package_weight || order.chargeable_weight || order.dead_weight
+      shipment.package_weight ||
+      order.chargeable_weight ||
+      order.dead_weight
     );
 
     const length = Number(
@@ -569,9 +672,7 @@ router.post("/assign", async (req, res) => {
       });
     }
 
-    // --------------------------------------------------
     // 7. SERVICE AND INVOICE
-    // --------------------------------------------------
 
     const service = text(shipment.service);
 
@@ -586,8 +687,9 @@ router.post("/assign", async (req, res) => {
       text(shipment.invoice_no) ||
       text(order.order_no);
 
-    const invoiceDate =
-      formatDate(shipment.invoice_date || order.order_date);
+    const invoiceDate = formatDate(
+      shipment.invoice_date || order.order_date
+    );
 
     const currencyCode =
       text(shipment.currency_code).toUpperCase() ||
@@ -596,23 +698,20 @@ router.post("/assign", async (req, res) => {
     if (!currencyCode) {
       return res.status(400).json({
         success: false,
-        message:
-          "International shipment ke liye invoice currency code required hai",
+        message: "International shipment ke liye invoice currency code required hai",
       });
     }
 
-    // --------------------------------------------------
-    // 8. BUILD SHIPGLOBAL REQUEST
-    // --------------------------------------------------
+    // 8. BUILD PROVIDER PAYLOAD
+
+    const orderReference =
+      text(shipment.order_reference) ||
+      `DROPSHY-${orderId}`;
 
     const requestPayload = {
       invoice_no: invoiceNo,
       invoice_date: invoiceDate,
-
-      order_reference:
-        text(shipment.order_reference) ||
-        `DROPSHY-${orderId}`,
-
+      order_reference: orderReference,
       service,
 
       package_weight: String(weight),
@@ -623,14 +722,12 @@ router.post("/assign", async (req, res) => {
       currency_code: currencyCode,
 
       csb5_status: Number(shipment.csb5_status ?? 1),
-
       address_nickname: "",
 
       customer_shipping_firstname: name.firstName,
       customer_shipping_lastname: name.lastName,
       customer_shipping_mobile: customerPhone,
       customer_shipping_email: text(order.customer_email),
-
       customer_shipping_company: "",
 
       customer_shipping_address: customerAddress,
@@ -658,7 +755,6 @@ router.post("/assign", async (req, res) => {
 
       vendor_order_items: vendorItems,
 
-      // Pickup warehouse details
       pickup_address_nickname: text(warehouse.warehouse_name),
       pickup_contact_person: text(warehouse.contact_person),
       pickup_phone: text(warehouse.phone),
@@ -676,9 +772,7 @@ router.post("/assign", async (req, res) => {
       pickup_country_code: "IN",
     };
 
-    // --------------------------------------------------
     // 9. SEND BOOKING REQUEST
-    // --------------------------------------------------
 
     const response = await fetch(`${API_URL}/order/add`, {
       method: "POST",
@@ -690,20 +784,14 @@ router.post("/assign", async (req, res) => {
       signal: AbortSignal.timeout(45000),
     });
 
-    const rawResponse = await response.text();
+    const data = await readProviderResponse(response);
 
-let data = {};
-
-try {
-  data = JSON.parse(rawResponse);
-} catch {
-  data = { rawResponse };
-}
-
-console.log("[SHIPGLOBAL RATE DEBUG]", {
-  httpStatus: response.status,
-  response: data,
-});
+    console.log("[SHIPGLOBAL BOOKING RESPONSE]", {
+      sellerId: req.sellerId,
+      orderId,
+      httpStatus: response.status,
+      response: data,
+    });
 
     const providerSuccess = getProviderSuccess(response, data);
 
@@ -711,77 +799,61 @@ console.log("[SHIPGLOBAL RATE DEBUG]", {
       "waybill_number",
       "tracking_number",
       "awb_number",
+      "awb",
+      "tracking_no",
     ]);
 
     const labelUrl = getProviderValue(data, [
       "label_url",
       "label",
+      "pdf_url",
+      "download_url",
     ]);
 
     const manifestCode = getProviderValue(data, [
       "manifest_code",
     ]);
 
-    const orderReference = requestPayload.order_reference;
+    const shipmentStatus = providerSuccess
+      ? "booked"
+      : "failed";
 
-    const shipmentStatus = providerSuccess ? "booked" : "failed";
+    // 10. SAVE SHIPMENT RECORD
 
-    // --------------------------------------------------
-    // 10. SAVE RESPONSE IN DATABASE
-    // --------------------------------------------------
+    const shipmentId = await saveShipment({
+      sellerId: req.sellerId,
+      orderId,
+      orderReference,
+      invoiceNo,
+      service,
+      manifestCode,
+      shipmentStatus,
+      trackingNumber,
+      labelUrl,
+      requestPayload,
+      responsePayload: data,
+    });
 
-    await pool.query(
-      `INSERT INTO shipglobal_shipments
-      (
-        seller_id,
-        order_id,
-        provider,
-        order_reference,
-        invoice_no,
-        service,
-        manifest_code,
-        shipment_status,
-        tracking_number,
-        label_url,
-        request_payload,
-        response_payload,
-        created_at,
-        updated_at
-      )
-      VALUES (?, ?, 'ShipGlobal', ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())`,
-      [
-        req.sellerId,
-        orderId,
-        orderReference,
-        invoiceNo,
-        service,
-        manifestCode,
-        shipmentStatus,
-        trackingNumber,
-        labelUrl,
-        JSON.stringify(requestPayload),
-        JSON.stringify(data),
-      ]
-    );
+    console.log("[SHIPGLOBAL SHIPMENT SAVED]", {
+      sellerId: req.sellerId,
+      orderId,
+      shipmentId,
+      shipmentStatus,
+      trackingNumber,
+    });
 
     if (!providerSuccess) {
-      console.error("[SHIPGLOBAL BOOKING FAILED]", {
-        httpStatus: response.status,
-        response: data,
-      });
-
       return res.status(502).json({
         success: false,
         message:
           data.message ||
           `ShipGlobal booking failed (${response.status})`,
+        shipment_id: shipmentId,
         providerResponse: data,
       });
     }
 
-    // --------------------------------------------------
-    // 11. UPDATE DROPSHY ORDER STATUS
-    // --------------------------------------------------
+    // 11. UPDATE DROPSHY ORDER
 
     await pool.query(
       `UPDATE orders
@@ -793,8 +865,10 @@ console.log("[SHIPGLOBAL RATE DEBUG]", {
 
     return res.status(201).json({
       success: true,
-      message: "ShipGlobal shipment booked successfully",
+      message: "ShipGlobal shipment booked and saved successfully",
       shipment: {
+        id: shipmentId,
+        shipmentId,
         orderId,
         orderReference,
         status: shipmentStatus,
@@ -806,12 +880,20 @@ console.log("[SHIPGLOBAL RATE DEBUG]", {
       providerResponse: data,
     });
   } catch (error) {
-    console.error("[SHIPGLOBAL BOOKING ERROR]", error);
+    console.error("[SHIPGLOBAL BOOKING ERROR]", {
+      orderId,
+      sellerId: req.sellerId,
+      message: error.message,
+      stack: error.stack,
+    });
 
     return res.status(500).json({
       success: false,
       message: "ShipGlobal shipment booking process failed",
-      error: error.message,
+      error:
+        process.env.NODE_ENV === "development"
+          ? error.message
+          : undefined,
     });
   }
 });

@@ -48,7 +48,6 @@ async function sellerAuth(req, res, next) {
     }
 
     req.sellerId = Number(sessions[0].seller_id);
-
     next();
   } catch (error) {
     console.error("[SHIPGLOBAL SELLER AUTH]", error);
@@ -67,13 +66,13 @@ router.use(sellerAuth);
 // ======================================================
 
 async function readResponse(response) {
-  const text = await response.text();
+  const responseText = await response.text();
 
   try {
-    return JSON.parse(text);
+    return JSON.parse(responseText);
   } catch {
     return {
-      message: text,
+      message: responseText,
     };
   }
 }
@@ -100,7 +99,9 @@ function isProviderSuccess(httpResponse, data) {
 
     const status = String(data.status || "").toLowerCase();
 
-    if (["error", "failed", "failure", "rejected"].includes(status)) {
+    if (
+      ["error", "failed", "failure", "rejected"].includes(status)
+    ) {
       return false;
     }
   }
@@ -108,20 +109,25 @@ function isProviderSuccess(httpResponse, data) {
   return true;
 }
 
-// Extract values from common ShipGlobal response formats.
+// ======================================================
+// FIND NESTED RESPONSE VALUES
+// ======================================================
+
 function findResponseValue(data, possibleKeys) {
   if (!data || typeof data !== "object") {
     return null;
   }
 
-  const keys = Object.keys(data);
-
   for (const possibleKey of possibleKeys) {
-    const foundKey = keys.find(
+    const foundKey = Object.keys(data).find(
       (key) => key.toLowerCase() === possibleKey.toLowerCase()
     );
 
-    if (foundKey && data[foundKey] !== null && data[foundKey] !== "") {
+    if (
+      foundKey &&
+      data[foundKey] !== null &&
+      data[foundKey] !== ""
+    ) {
       const value = data[foundKey];
 
       if (typeof value !== "object") {
@@ -173,6 +179,10 @@ function extractShipmentDetails(data) {
   };
 }
 
+// ======================================================
+// GET SELLER ORDER
+// ======================================================
+
 async function getSellerOrder(sellerId, orderId) {
   const [rows] = await pool.query(
     `SELECT id, seller_id, order_no, status
@@ -185,7 +195,10 @@ async function getSellerOrder(sellerId, orderId) {
   return rows[0] || null;
 }
 
-// Save shipment without relying on a unique database index.
+// ======================================================
+// SAVE / UPDATE SHIPMENT
+// ======================================================
+
 async function saveShipment({
   sellerId,
   orderId,
@@ -202,12 +215,19 @@ async function saveShipment({
   const [existingRows] = await pool.query(
     `SELECT id
      FROM shipglobal_shipments
-     WHERE seller_id = ? AND order_id = ?
+     WHERE seller_id = ?
+       AND order_id = ?
+     ORDER BY id DESC
      LIMIT 1`,
     [sellerId, orderId]
   );
 
+  const requestJSON = JSON.stringify(requestPayload);
+  const responseJSON = JSON.stringify(responsePayload);
+
   if (existingRows.length) {
+    const shipmentId = existingRows[0].id;
+
     await pool.query(
       `UPDATE shipglobal_shipments
        SET provider = 'shipglobal_labels',
@@ -221,7 +241,8 @@ async function saveShipment({
            request_payload = ?,
            response_payload = ?,
            updated_at = CURRENT_TIMESTAMP
-       WHERE id = ? AND seller_id = ?`,
+       WHERE id = ?
+         AND seller_id = ?`,
       [
         orderReference,
         invoiceNo,
@@ -230,14 +251,14 @@ async function saveShipment({
         trackingNumber,
         labelUrl,
         manifestCode,
-        JSON.stringify(requestPayload),
-        JSON.stringify(responsePayload),
-        existingRows[0].id,
+        requestJSON,
+        responseJSON,
+        shipmentId,
         sellerId,
       ]
     );
 
-    return existingRows[0].id;
+    return shipmentId;
   }
 
   const [result] = await pool.query(
@@ -267,38 +288,49 @@ async function saveShipment({
       trackingNumber,
       labelUrl,
       manifestCode,
-      JSON.stringify(requestPayload),
-      JSON.stringify(responsePayload),
+      requestJSON,
+      responseJSON,
     ]
   );
 
   return result.insertId;
 }
 
+// ======================================================
+// GET SELLER SHIPMENT
+// IMPORTANT: FIRST SEARCH BY orders.id
+// ======================================================
+
 async function getSellerShipment(sellerId, id) {
-  // First search using shipment table primary ID.
-  const [shipmentRows] = await pool.query(
-    `SELECT *
-     FROM shipglobal_shipments
-     WHERE id = ? AND seller_id = ?
-     LIMIT 1`,
-    [id, sellerId]
-  );
+  // Orders.jsx sends orders.id.
+  // So search order_id first.
 
-  if (shipmentRows.length) {
-    return shipmentRows[0];
-  }
-
-  // Fallback: search using original orders.id.
   const [orderRows] = await pool.query(
     `SELECT *
      FROM shipglobal_shipments
-     WHERE order_id = ? AND seller_id = ?
+     WHERE order_id = ?
+       AND seller_id = ?
+     ORDER BY id DESC
      LIMIT 1`,
     [id, sellerId]
   );
 
-  return orderRows[0] || null;
+  if (orderRows.length) {
+    return orderRows[0];
+  }
+
+  // Fallback: search by shipment table primary ID.
+
+  const [shipmentRows] = await pool.query(
+    `SELECT *
+     FROM shipglobal_shipments
+     WHERE id = ?
+       AND seller_id = ?
+     LIMIT 1`,
+    [id, sellerId]
+  );
+
+  return shipmentRows[0] || null;
 }
 
 // ======================================================
@@ -317,20 +349,17 @@ router.post("/labels/login", async (req, res) => {
       });
     }
 
-    const response = await fetch(
-      `${LABELS_URL}/customers.php`,
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json",
-        },
-        body: JSON.stringify({
-          email: String(email).trim(),
-          password: String(password),
-        }),
-      }
-    );
+    const response = await fetch(`${LABELS_URL}/customers.php`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
+      body: JSON.stringify({
+        email: String(email).trim(),
+        password: String(password),
+      }),
+    });
 
     const data = await readResponse(response);
 
@@ -405,7 +434,6 @@ router.post("/labels/addOrder", async (req, res) => {
       });
     }
 
-    // Verify order belongs to logged-in seller.
     const order = await getSellerOrder(sellerId, orderId);
 
     if (!order) {
@@ -415,26 +443,20 @@ router.post("/labels/addOrder", async (req, res) => {
       });
     }
 
-    const response = await fetch(
-      `${LABELS_URL}/addOrder.php`,
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json",
-          Authorization: `Bearer ${portalToken}`,
-        },
-        body: JSON.stringify(payload),
-      }
-    );
+    const response = await fetch(`${LABELS_URL}/addOrder.php`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "application/json",
+        Authorization: `Bearer ${portalToken}`,
+      },
+      body: JSON.stringify(payload),
+    });
 
     const data = await readResponse(response);
-
     const successful = isProviderSuccess(response, data);
-
     const details = extractShipmentDetails(data);
 
-    // Save both successful and failed attempts for debugging.
     const shipmentId = await saveShipment({
       sellerId,
       orderId,
@@ -455,7 +477,6 @@ router.post("/labels/addOrder", async (req, res) => {
       shipmentId,
       successful,
       trackingNumber: details.trackingNumber,
-      labelUrl: details.labelUrl,
     });
 
     return res.status(response.status).json({
@@ -538,6 +559,10 @@ router.post("/labels/processDestination", async (req, res) => {
       [sellerId, ...references]
     );
 
+    const foundReferences = new Set(
+      shipments.map((item) => Number(item.id))
+    );
+
     if (shipments.length !== references.length) {
       return res.status(403).json({
         success: false,
@@ -563,7 +588,6 @@ router.post("/labels/processDestination", async (req, res) => {
     );
 
     const data = await readResponse(response);
-
     const successful = isProviderSuccess(response, data);
 
     if (successful) {
@@ -606,9 +630,7 @@ router.post("/labels/processDestination", async (req, res) => {
 router.post("/labels/downloadLabel", async (req, res) => {
   try {
     const sellerId = req.sellerId;
-
     const { order_reference, invoice_no } = req.body || {};
-
     const portalToken = getPortalToken(req);
 
     if (!portalToken) {
@@ -666,9 +688,7 @@ router.post("/labels/downloadLabel", async (req, res) => {
       response.headers.get("content-type") ||
       "application/octet-stream";
 
-    const buffer = Buffer.from(
-      await response.arrayBuffer()
-    );
+    const buffer = Buffer.from(await response.arrayBuffer());
 
     res.status(response.status);
     res.setHeader("Content-Type", contentType);
